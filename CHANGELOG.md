@@ -13,3 +13,4 @@ where it replaced django-guardian.
   holds), time windows, cascades from parent to child objects.
 - Audit trail of wall changes and, optionally, of grants and revocations.
 - `assign_perms`, `remove_perms` and `set_perms` for several permissions at once.
+- Release workflow that publishes to PyPI with Trusted Publishing (`RELEASING.md`).

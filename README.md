@@ -29,6 +29,10 @@ Requires Django 5.0 or newer and Python 3.10 or newer. Tested on Django 5.0,
 
 ## Install
 
+```bash
+pip install django-walls
+```
+
 ```python
 INSTALLED_APPS = [
     # ...
@@ -275,7 +279,8 @@ no signals and are not recorded; use `Wall.add_parties`, `Wall.remove_parties`,
 
 Measured against django-guardian 3.5.3 on PostgreSQL 16 with 200,000 rows per
 model (median of nine runs, database on the same machine). The script and
-method are in [`benchmarks/`](benchmarks/README.md).
+method are in
+[`benchmarks/`](https://github.com/Open-Source-Legal/Django-Walls/tree/main/benchmarks).
 
 | Operation | guardian queries | guardian ms | Walls queries | Walls ms | Faster by |
 | --- | ---: | ---: | ---: | ---: | ---: |
