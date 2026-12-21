@@ -191,6 +191,18 @@ CATALOGUE: tuple[Divergence, ...] = (
         handling="pinned; the generators never store such keys",
     ),
     Divergence(
+        slug="custom-content-type-deleted-object",
+        summary="A grant on a deleted object is stored under any content-type function",
+        guardian=(
+            "A generic grant on an instance whose row is gone is stored (and "
+            "is an orphan). With a custom GUARDIAN_GET_CONTENT_TYPE the same "
+            "call raises AttributeError instead, because the object is looked "
+            "up to validate the permission."
+        ),
+        walls="Stored in both cases, as guardian does with the default function.",
+        handling="the content-type variant test deletes no objects",
+    ),
+    Divergence(
         slug="manager-klass-returns-queryset",
         summary="A manager passed as klass always comes back as a queryset",
         guardian=(

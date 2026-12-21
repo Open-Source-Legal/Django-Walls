@@ -9,8 +9,6 @@ decorator or mixin, and once with Walls'.
 from __future__ import annotations
 
 import itertools
-from contextlib import ExitStack, contextmanager
-from unittest import mock
 
 import pytest
 from asgiref.sync import async_to_sync
@@ -24,7 +22,7 @@ from parity.conftest import SEED, scaled
 from parity.harness import ops as ops_module
 from parity.harness.choosers import RandomChooser
 from parity.harness.ops import exception_name, opening_moves
-from parity.harness.sides import GUARDIAN, SIDES, WALLS, Side
+from parity.harness.sides import GUARDIAN, SIDES, WALLS, Side, library_settings
 from parity.harness.world import APP, World, WorldSpec
 from parity.parityapp import models as app
 
@@ -32,17 +30,6 @@ pytestmark = pytest.mark.django_db
 
 SPEC = WorldSpec(models=("case", "folder"), users=3, groups=2, objects=2)
 USERS = [("u", 0), ("u", 1), ("u", 2), ("u", 3), ("anon",)]
-
-
-@contextmanager
-def library_settings(**values):
-    """Set e.g. ``RAISE_403`` on both libraries (guardian reads its settings
-    once, at import, so its module attribute is patched)."""
-    with ExitStack() as stack:
-        for name, value in values.items():
-            stack.enter_context(mock.patch(f"guardian.conf.settings.{name}", value))
-            stack.enter_context(override_settings(**{f"WALLS_{name}": value}))
-        yield
 
 
 def a_world(seed: str) -> World:

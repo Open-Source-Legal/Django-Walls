@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
@@ -98,6 +98,21 @@ class Side:
 GUARDIAN = Side("guardian", "guardian")
 WALLS = Side("walls", "walls")
 SIDES = (GUARDIAN, WALLS)
+
+
+@contextmanager
+def library_settings(**values: Any) -> Iterator[None]:
+    """Set e.g. ``RAISE_403=True`` on both libraries.
+
+    django-guardian reads its settings once, at import, into attributes of
+    ``guardian.conf.settings``, so those are patched; Walls reads Django's
+    settings on every access.
+    """
+    with ExitStack() as stack:
+        for name, value in values.items():
+            stack.enter_context(mock.patch(f"guardian.conf.settings.{name}", value))
+            stack.enter_context(override_settings(**{f"WALLS_{name}": value}))
+        yield
 
 
 @contextmanager

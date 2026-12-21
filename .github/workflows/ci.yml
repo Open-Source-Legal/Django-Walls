@@ -98,12 +98,17 @@ jobs:
       - name: Database
         if: matrix.database == 'postgres'
         run: echo "WALLS_TEST_DATABASE_URL=postgres://walls:walls@localhost:5432/walls" >> "$GITHUB_ENV"
+      # Half volume on every push; the full volume runs locally with
+      # `python -m pytest parity` and nightly, at five times that and with a
+      # new seed, in parity-soak.yml.
       - name: Compare
+        env:
+          PARITY_SCALE: "0.5"
         run: python -m pytest parity -n auto --dist worksteal
       - name: Compare with a custom user model
         # UUID keys and e-mail addresses for users: parity/members/models.py.
         env:
-          PARITY_SCALE: "0.5"
+          PARITY_SCALE: "0.25"
         run: python -m pytest parity -n auto --dist worksteal --ds=parity.settings_members
 
   package:

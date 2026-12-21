@@ -399,6 +399,9 @@ consistent thing instead of copying it:
 - **Orphan cleanup survives keys it cannot parse.** A key that is not valid
   for its model (left behind by a change of key type, say) is an orphan and is
   removed. Guardian's `clean_orphan_obj_perms` raises and stops.
+- **A grant on a deleted object is stored under any content-type function.**
+  With a custom `GUARDIAN_GET_CONTENT_TYPE`, guardian raises `AttributeError`
+  for it; with the default function both libraries store the (orphan) grant.
 - **Checks without an object never look for the anonymous user.**
   `AnonymousUser().has_perm(perm)` costs no query. Guardian loads the anonymous
   user row first and raises `User.DoesNotExist` if it is missing.

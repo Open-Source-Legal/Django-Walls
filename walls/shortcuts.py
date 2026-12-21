@@ -83,8 +83,9 @@ def _is_nobody(user_or_group: Any) -> bool:
     """An empty queryset of users or groups: there is nobody to act on.
 
     django-guardian answers ``None`` for it without looking at the
-    permission, exactly as both libraries do for an empty list. Evaluating
-    the queryset here costs nothing extra: the bulk call reuses the result.
+    permission, exactly as both libraries do for an empty list. This
+    evaluates the queryset, as guardian does; a bulk grant then reuses the
+    result, a bulk revocation pays the one extra query.
     """
     return isinstance(user_or_group, QuerySet) and not user_or_group
 

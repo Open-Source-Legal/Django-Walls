@@ -82,7 +82,7 @@ python -m parity.explore --episodes 500 --seed anything
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PARITY_SCALE` | `1` | Multiplies the number of fuzz episodes and Hypothesis examples. From `2` the exhaustive tests cover every model instead of one per storage variant. |
+| `PARITY_SCALE` | `1` | Multiplies the number of fuzz episodes and Hypothesis examples. Below `1` the exhaustive tests cover one model per storage variant; from `2` every model gets every test. CI runs `0.5` on each push and the nightly soak `5`. |
 | `PARITY_SEED` | `0` | Base seed. The default is fixed so that CI is reproducible; any other value explores different sequences (and lets Hypothesis choose its own). |
 
 At scale 1 the suite takes each library through about 1,200 separate
