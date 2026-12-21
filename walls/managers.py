@@ -220,13 +220,19 @@ class BaseObjectPermissionManager(models.Manager):
         """
         from walls import audit
 
+        if isinstance(queryset, list) and not queryset:
+            return []
+        ctype = get_content_type(
+            queryset[0] if isinstance(queryset, list) else queryset.model
+        )
+        # Resolved before the objects are loaded: an unknown permission is an
+        # error even when the queryset turns out to be empty.
+        permission_id = self._permission_id(perm, ctype)
         objects = _instances(queryset)
         if not objects:
             return []
-        ctype = get_content_type(
-            objects[0] if isinstance(queryset, list) else queryset.model
-        )
-        permission_id = self._permission_id(perm, ctype)
+        for obj in objects:
+            _require_persisted(obj)
         principal = self.user_or_group_field
         key = self._object_key()
         already = {
@@ -270,6 +276,7 @@ class BaseObjectPermissionManager(models.Manager):
         """Grant ``perm`` on one object to many users or many groups."""
         from walls import audit
 
+        _require_persisted(obj)
         ctype = get_content_type(obj)
         permission_id = self._permission_id(perm, ctype)
         principal = self.user_or_group_field
@@ -396,6 +403,7 @@ class BaseObjectPermissionManager(models.Manager):
         """Revoke ``perm`` on one object from many users or many groups."""
         from walls import audit
 
+        _require_persisted(obj)
         ctype = get_content_type(obj)
         ids = self._known_permission_ids([perm], ctype)
         if not ids:

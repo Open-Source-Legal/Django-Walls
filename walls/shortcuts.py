@@ -79,6 +79,16 @@ def _is_bulk(value: Any) -> bool:
     return isinstance(value, (QuerySet, list))
 
 
+def _is_nobody(user_or_group: Any) -> bool:
+    """An empty queryset of users or groups: there is nobody to act on.
+
+    django-guardian answers ``None`` for it without looking at the
+    permission, exactly as both libraries do for an empty list. Evaluating
+    the queryset here costs nothing extra: the bulk call reuses the result.
+    """
+    return isinstance(user_or_group, QuerySet) and not user_or_group
+
+
 def _manager(user: Any, obj: Any) -> Any:
     """Object-permission manager for the identity kind and target."""
     target = obj.model if isinstance(obj, QuerySet) else obj
@@ -108,6 +118,8 @@ def assign_perm(perm: str | Permission, user_or_group: Any, obj: Any = None) -> 
     user, group = get_identity(user_or_group)
     if obj is None:
         permission = _global_permission(perm)
+        if _is_nobody(user_or_group):
+            return None
         if user is not None:
             user.user_permissions.add(permission)
         elif group is not None:
@@ -123,6 +135,8 @@ def assign_perm(perm: str | Permission, user_or_group: Any, obj: Any = None) -> 
                 "Only bulk operations on either users/groups OR objects supported"
             )
         return manager.bulk_assign_perm(perm, identity, obj)
+    if _is_nobody(user_or_group):
+        return None
     if _is_bulk(user_or_group):
         return manager.assign_perm_to_many(perm, identity, obj, ignore_conflicts=True)
     return manager.assign_perm(perm, identity, obj)
@@ -168,6 +182,8 @@ def remove_perm(
                 "Only bulk operations on either users/groups OR objects are supported"
             )
         return manager.bulk_remove_perm(perm, identity, obj)
+    if _is_nobody(user_or_group):
+        return None
     if _is_bulk(user_or_group):
         return manager.remove_perm_from_many(perm, identity, obj)
     return manager.remove_perm(perm, identity, obj)
@@ -501,9 +517,9 @@ def get_objects_for_user(
             open_ = Q()
             for q in blocked:
                 open_ |= ~q
-            return rows.filter(open_)
+            return barriers.filter_under_slice(rows, open_)
         for q in blocked:
-            rows = rows.filter(~q)
+            rows = barriers.filter_under_slice(rows, ~q)
         return rows
 
     if with_superuser and user.is_superuser:

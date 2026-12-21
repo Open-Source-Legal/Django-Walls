@@ -235,11 +235,35 @@ def blocked_q(user: Any, model: type[models.Model], perm: Any = None) -> Q:
     return _reach_q(walls, model)
 
 
+def filter_under_slice(queryset: QuerySet, condition: Q) -> QuerySet:
+    """``queryset.filter(condition)``, also for a queryset that is sliced.
+
+    Django refuses to filter once a slice has been taken. A caller may hand
+    ``get_objects_for_user`` a sliced queryset all the same - for a superuser
+    or a holder of the model-level permission django-guardian returns it
+    untouched - and walls still have to come off it. The condition is applied
+    to the rows the slice is taken *from*: the result is the first rows the
+    user may see, not the first rows minus the walled ones.
+    """
+    query = getattr(queryset, "query", None)  # a manager has none
+    if query is None or not query.is_sliced:
+        return queryset.filter(condition)
+    low, high = query.low_mark, query.high_mark
+    clone = queryset._chain()
+    clone.query.clear_limits()
+    clone = clone.filter(condition)
+    clone.query.set_limits(low, high)
+    return clone
+
+
 def exclude_walled(queryset: QuerySet, user: Any, perm: Any = None) -> QuerySet:
-    """Drop rows ``user`` is walled off from. No query is executed."""
+    """Drop rows ``user`` is walled off from. No query is executed.
+
+    A sliced queryset is accepted; see :func:`filter_under_slice`.
+    """
     if not enforced_for(user):
         return queryset
-    return queryset.filter(~blocked_q(user, queryset.model, perm))
+    return filter_under_slice(queryset, ~blocked_q(user, queryset.model, perm))
 
 
 def walled_flags(
