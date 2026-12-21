@@ -181,11 +181,19 @@ def record_wall_parties(
     )
 
 
+def _json_key(pk: Any) -> Any:
+    """A primary key in a form the ``detail`` JSON column can hold.
+
+    A custom user model may be keyed by a UUID, which JSON has no type for.
+    """
+    return pk if isinstance(pk, (int, str)) or pk is None else str(pk)
+
+
 def _party_fields(party: Any, kind: str, link: bool) -> dict[str, Any]:
     from django.core.exceptions import ObjectDoesNotExist
 
     field = "user" if party.user_id is not None else "group"
-    pk = getattr(party, f"{field}_id")
+    pk = _json_key(getattr(party, f"{field}_id"))
     try:
         principal = getattr(party, field)
     except ObjectDoesNotExist:

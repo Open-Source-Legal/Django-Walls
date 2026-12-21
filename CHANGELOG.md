@@ -39,6 +39,8 @@ Fixed:
   raises `ObjectNotPersisted`.
 - `clean_orphan_obj_perms` raised `OverflowError` on SQLite for a key outside
   the integer range.
+- With a user model keyed by a UUID, deleting a user who was a party to a
+  wall raised `TypeError`: the audit event could not be stored.
 
 ## 0.1.0 (2026-12-21)
 

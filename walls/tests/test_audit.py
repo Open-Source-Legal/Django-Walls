@@ -1,6 +1,9 @@
 """The audit trail of access-control changes."""
 
+import uuid
+
 from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ObjectDoesNotExist
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 
@@ -202,3 +205,40 @@ class ActorTests(WallsTestCase):
         self.assertEqual(
             AuditEvent.objects.get(action=A.WALL_CREATED).actor, self.partner
         )
+
+
+class NonIntegerKeysTests(WallsTestCase):
+    """A host project's user model may be keyed by a UUID; the ``detail``
+    column is JSON, which has no type for one."""
+
+    def party(self, key, *, deleted):
+        owner = self.associate
+
+        class Party:
+            user_id, group_id = key, None
+
+            @property
+            def user(self):
+                if deleted:
+                    raise ObjectDoesNotExist
+                return owner
+
+        return Party()
+
+    def test_a_party_that_left_is_recorded_by_key(self):
+        key = uuid.uuid4()
+        for deleted in (True, False):
+            fields = audit._party_fields(
+                self.party(key, deleted=deleted), "exclude", link=False
+            )
+            self.assertEqual(fields["detail"], {"kind": "exclude", "user_id": str(key)})
+            # ...and the event can be stored.
+            event = AuditEvent.objects.create(action=A.PARTY_REMOVED, **fields)
+            event.refresh_from_db()
+            self.assertEqual(event.detail["user_id"], str(key))
+
+    def test_integer_keys_stay_integers(self):
+        fields = audit._party_fields(
+            self.party(41, deleted=True), "include", link=False
+        )
+        self.assertEqual(fields["detail"], {"kind": "include", "user_id": 41})
