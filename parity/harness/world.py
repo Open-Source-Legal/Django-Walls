@@ -25,6 +25,17 @@ APP = "parityapp"
 ANONYMOUS_USERNAME = "AnonymousUser"
 
 
+def create_user(name: str, **fields: Any) -> Any:
+    """A saved user of whatever the user model is, identified by ``name``."""
+    User = get_user_model()
+    return User.objects.create(**{User.USERNAME_FIELD: name}, **fields)
+
+
+def users_named(name: str) -> Any:
+    User = get_user_model()
+    return User.objects.filter(**{User.USERNAME_FIELD: name})
+
+
 @dataclass(frozen=True)
 class ModelInfo:
     """One target model and how each library stores grants on it."""
@@ -148,15 +159,17 @@ class World:
     def build(cls, spec: WorldSpec) -> World:
         world = cls(spec)
         User = get_user_model()
-        anonymous, _ = User.objects.get_or_create(username=ANONYMOUS_USERNAME)
+        anonymous = users_named(ANONYMOUS_USERNAME).first() or create_user(
+            ANONYMOUS_USERNAME
+        )
         if not (anonymous.is_active and not anonymous.is_superuser):
             User.objects.filter(pk=anonymous.pk).update(
                 is_active=True, is_superuser=False
             )
         world.users.append(world._user_record(anonymous.pk, ANONYMOUS_USERNAME))
         for index in range(1, spec.users + 1):
-            user = User.objects.create(username=f"parity-user-{index}")
-            world.users.append(world._user_record(user.pk, user.username))
+            name = f"parity-user-{index}"
+            world.users.append(world._user_record(create_user(name).pk, name))
         for index in range(spec.groups):
             group = Group.objects.create(name=f"parity-group-{index}")
             world.groups.append({"pk": group.pk, "name": group.name, "alive": True})
@@ -228,11 +241,12 @@ class World:
     def user(self, index: int) -> Any:
         """A fresh instance of user ``index``, as if just loaded."""
         record = self.users[index % len(self.users)]
-        user = get_user_model()(
+        User = get_user_model()
+        user = User(
             pk=record["pk"],
-            username=record["username"],
             is_active=record["is_active"],
             is_superuser=record["is_superuser"],
+            **{User.USERNAME_FIELD: record["username"]},
         )
         user._state.adding = False
         user._state.db = "default"
@@ -290,9 +304,9 @@ class World:
     def revive_user(self, index: int) -> None:
         record = self.users[index % len(self.users)]
         if not record["alive"]:
-            get_user_model().objects.create(
+            create_user(
+                record["username"],
                 pk=record["pk"],
-                username=record["username"],
                 is_active=record["is_active"],
                 is_superuser=record["is_superuser"],
             )

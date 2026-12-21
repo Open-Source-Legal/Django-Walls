@@ -137,7 +137,9 @@ class SeveralPermissionsAtOnceTests(WallsTestCase):
                 obj,
             )
             self.assertEqual(len(rows), 2)
-            self.assertEqual(sorted(get_perms(holder, obj)), [f"change_{name}", f"view_{name}"])
+            self.assertEqual(
+                sorted(get_perms(holder, obj)), [f"change_{name}", f"view_{name}"]
+            )
 
     def test_set_perms_with_a_permission_named_twice(self):
         assign_perm("delete_note", self.associate, self.acme_note)
@@ -150,7 +152,9 @@ class SeveralPermissionsAtOnceTests(WallsTestCase):
 
     def test_granting_again_changes_nothing(self):
         for _ in range(2):
-            assign_perms(["view_tag", "view_tag", "change_tag"], self.associate, self.tag)
+            assign_perms(
+                ["view_tag", "view_tag", "change_tag"], self.associate, self.tag
+            )
         self.assertEqual(UserObjectPermission.objects.count(), 2)
 
 
@@ -161,14 +165,20 @@ class SlicedQuerysetTests(WallsTestCase):
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        cls.matters = [cls.acme, cls.merger, *(Matter.objects.create(name=f"m{i}") for i in range(4))]
+        cls.matters = [
+            cls.acme,
+            cls.merger,
+            *(Matter.objects.create(name=f"m{i}") for i in range(4)),
+        ]
         cls.admin = make_user("admin", is_superuser=True)
         cls.reader = make_user("reader")
         cls.reader.user_permissions.add(permission("view_matter"))
 
     def first(self, user, count=3, **kwargs):
         sliced = Matter.objects.order_by("pk")[:count]
-        return list(get_objects_for_user(reloaded(user), "view_matter", sliced, **kwargs))
+        return list(
+            get_objects_for_user(reloaded(user), "view_matter", sliced, **kwargs)
+        )
 
     def test_superuser_and_model_level_holder_get_the_slice(self):
         self.assertEqual(self.first(self.admin), self.matters[:3])
@@ -198,7 +208,9 @@ class SlicedQuerysetTests(WallsTestCase):
             found = get_objects_for_user(reloaded(user), "view_matter", Matter.objects)
             self.assertIsInstance(found, QuerySet)
         self.assertEqual(found.count(), 0)
-        self.assertEqual(get_objects_for_group(self.team, "view_matter", Matter.objects).count(), 0)
+        self.assertEqual(
+            get_objects_for_group(self.team, "view_matter", Matter.objects).count(), 0
+        )
 
 
 class KeysAreComparedAsWrittenTests(WallsTestCase):
@@ -207,7 +219,9 @@ class KeysAreComparedAsWrittenTests(WallsTestCase):
     def plant(self, model, object_pk, codename, holder=None):
         """A generic row as an import could leave it, past every check."""
         holder = holder or self.associate
-        table = UserObjectPermission if isinstance(holder, User) else GroupObjectPermission
+        table = (
+            UserObjectPermission if isinstance(holder, User) else GroupObjectPermission
+        )
         field = "user" if isinstance(holder, User) else "group"
         table.objects.bulk_create(
             [
@@ -226,15 +240,29 @@ class KeysAreComparedAsWrittenTests(WallsTestCase):
         return {
             "one": list(get_objects_for_user(user, codename, model)),
             "any grant": list(get_objects_for_user(user, [], model)),
-            "any of": list(get_objects_for_user(user, [codename, f"change_{name}"], model, any_perm=True)),
+            "any of": list(
+                get_objects_for_user(
+                    user, [codename, f"change_{name}"], model, any_perm=True
+                )
+            ),
             "group": list(get_objects_for_group(self.team, codename, model)),
         }
 
     def test_integer_keys_of_every_size_are_found(self):
-        numbers = [1, 999_999_999_999_999_999, 10**18, 2**63 - 1, 1_541_815_603_606_036_480]
-        if connection.vendor != "sqlite":  # SQLite's rowid cannot be negative-or-zero chosen freely
+        numbers = [
+            1,
+            999_999_999_999_999_999,
+            10**18,
+            2**63 - 1,
+            1_541_815_603_606_036_480,
+        ]
+        if (
+            connection.vendor != "sqlite"
+        ):  # SQLite's rowid cannot be negative-or-zero chosen freely
             numbers += [-1, -(2**63)]
-        memos = [Memo.objects.create(pk=number, title=str(number)) for number in numbers]
+        memos = [
+            Memo.objects.create(pk=number, title=str(number)) for number in numbers
+        ]
         for memo in memos:
             assign_perm("view_memo", self.associate, memo)
             assign_perm("view_memo", self.team, memo)
@@ -295,7 +323,12 @@ class ForeignPermissionRowsTests(WallsTestCase):
         stray = [permission("view_tag"), permission("change_note")]
         # On a direct table...
         MatterUserGrant.objects.bulk_create(
-            [MatterUserGrant(user=self.associate, permission=p, content_object=self.acme) for p in stray]
+            [
+                MatterUserGrant(
+                    user=self.associate, permission=p, content_object=self.acme
+                )
+                for p in stray
+            ]
         )
         # ...and on the generic one.
         UserObjectPermission.objects.bulk_create(
@@ -341,10 +374,13 @@ class ForeignPermissionRowsTests(WallsTestCase):
         # Who is listed goes by any stored row (as in guardian); what is
         # attached are permissions of the object's own model.
         for obj in (self.acme, self.acme_note):
-            self.assertEqual(get_users_with_perms(obj, attach_perms=True), {self.associate: []})
+            self.assertEqual(
+                get_users_with_perms(obj, attach_perms=True), {self.associate: []}
+            )
         assign_perm("view_matter", self.associate, self.acme)
         self.assertEqual(
-            get_users_with_perms(self.acme, attach_perms=True), {self.associate: ["view_matter"]}
+            get_users_with_perms(self.acme, attach_perms=True),
+            {self.associate: ["view_matter"]},
         )
 
 
@@ -384,8 +420,12 @@ class OrphanCleanupBatchingTests(WallsTestCase):
         total, skip = 0, 0
         for _ in range(10):
             with self.assertLogs("walls.utils", "INFO") as logs:
-                total += clean_orphan_obj_perms(batch_size=2, max_batches=1, skip_batches=skip)
-            skip = int(logs.output[-1].split("skip_batches=")[1].split(",")[0].rstrip(")"))
+                total += clean_orphan_obj_perms(
+                    batch_size=2, max_batches=1, skip_batches=skip
+                )
+            skip = int(
+                logs.output[-1].split("skip_batches=")[1].split(",")[0].rstrip(")")
+            )
         self.assertEqual(total, 7)
 
     def test_keys_the_column_cannot_hold_are_orphans(self):
@@ -395,12 +435,16 @@ class OrphanCleanupBatchingTests(WallsTestCase):
         UserObjectPermission.objects.bulk_create(
             [
                 UserObjectPermission(
-                    user=self.associate, permission=permission("view_memo"), content_type=ctype, object_pk=key
+                    user=self.associate,
+                    permission=permission("view_memo"),
+                    content_type=ctype,
+                    object_pk=key,
                 )
                 for key in ("9" * 30, str(2**63), "-" + "9" * 25, "abc", "1.5", "")
             ]
         )
         self.assertEqual(clean_orphan_obj_perms(), 7 + 6)
         self.assertEqual(
-            list(UserObjectPermission.objects.values_list("object_pk", flat=True)), [str(memo.pk)]
+            list(UserObjectPermission.objects.values_list("object_pk", flat=True)),
+            [str(memo.pk)],
         )

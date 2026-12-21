@@ -148,7 +148,9 @@ def run(
             TALLY["questions"] += len(wanted)
             found = compare_all(world, wanted)
             if found:
-                failure = Failure(spec, ops, index, "probe", disagreements=found, seed=seed)
+                failure = Failure(
+                    spec, ops, index, "probe", disagreements=found, seed=seed
+                )
                 break
         else:
             final_probes = list(final_probes)

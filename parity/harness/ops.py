@@ -128,7 +128,7 @@ def ident_arg(world: World, ref: tuple, *, write: bool = False) -> Any:
 
 
 def ident_kind(ref: tuple) -> str | None:
-    """"user", "group" or ``None`` when the reference is neither."""
+    """ "user", "group" or ``None`` when the reference is neither."""
     if ref[0] in ("u", "anon", "ul", "uq"):
         return "user"
     if ref[0] in ("g", "gl", "gq"):
@@ -303,7 +303,9 @@ def _apply_on(side: Side, world: World, op: Op) -> Outcome:
         if side is GUARDIAN and divergences.bulk_assign_by_effective_perm(world, op):
             return guarded(
                 world,
-                lambda: _assign_each(side, world, perm, ident, target, strip_label=True),
+                lambda: _assign_each(
+                    side, world, perm, ident, target, strip_label=True
+                ),
             )
         return guarded(world, lambda: function(*args), normalize_write)
 
@@ -323,7 +325,9 @@ def _apply_on(side: Side, world: World, op: Op) -> Outcome:
         if side is GUARDIAN and divergences.bulk_assign_by_effective_perm(world, op):
             return guarded(
                 world,
-                lambda: _assign_each(side, world, perm, ident, target, strip_label=False),
+                lambda: _assign_each(
+                    side, world, perm, ident, target, strip_label=False
+                ),
             )
         return guarded(
             world, lambda: getattr(manager, method)(*args, **kwargs), normalize_write
@@ -370,7 +374,9 @@ def _apply_on(side: Side, world: World, op: Op) -> Outcome:
         perm_args = [perm_arg(world, perm) for perm in perms]
         if side is WALLS:
             function = getattr(side.shortcuts, method)
-            return guarded(world, lambda: function(perm_args, who, obj), normalize_write)
+            return guarded(
+                world, lambda: function(perm_args, who, obj), normalize_write
+            )
         return guarded(
             world,
             lambda: _multi_through_guardian(side, world, method, perm_args, who, obj),
@@ -395,7 +401,13 @@ def _stored(side: Side, kind: str, who: Any, obj: Any) -> Any:
 
 
 def _assign_each(
-    side: Side, world: World, perm: tuple, ident: tuple, target: tuple, *, strip_label: bool
+    side: Side,
+    world: World,
+    perm: tuple,
+    ident: tuple,
+    target: tuple,
+    *,
+    strip_label: bool,
 ) -> Any:
     """What a bulk grant to a user means, spelled out one object at a time.
 
@@ -616,11 +628,21 @@ class OpGenerator:
 
     def _grant(self) -> Op:
         info = self.info()
-        return ("assign", self.perm(info), self.single_ident(), self.single_target(info))
+        return (
+            "assign",
+            self.perm(info),
+            self.single_ident(),
+            self.single_target(info),
+        )
 
     def _revoke(self) -> Op:
         info = self.info()
-        return ("remove", self.perm(info), self.single_ident(), self.single_target(info))
+        return (
+            "remove",
+            self.perm(info),
+            self.single_ident(),
+            self.single_target(info),
+        )
 
     def _member(self) -> Op:
         return ("member", self.user_index(), self.group_index(), self.c.boolean(0.75))
@@ -660,30 +682,57 @@ class OpGenerator:
         users = list(range(self.spec.users + 1))
         groups = list(range(self.spec.groups))
         if method in ("assign_perm_to_many", "remove_perm_from_many"):
-            pool, tags = (users, ("ul", "uq")) if kind == "user" else (groups, ("gl", "gq"))
+            pool, tags = (
+                (users, ("ul", "uq")) if kind == "user" else (groups, ("gl", "gq"))
+            )
             ident: tuple = (self.c.choice(tags), tuple(self.c.subset(pool, 0, 3)))
             target = ("o", info.key, self.obj_index())
         else:
-            ident = ("u", self.user_index()) if kind == "user" else ("g", self.group_index())
+            ident = (
+                ("u", self.user_index())
+                if kind == "user"
+                else ("g", self.group_index())
+            )
             if method.startswith("bulk"):
                 target = self.bulk_target(info)
             else:
                 target = self.single_target(info)
-        return ("mgr", method, kind, self.perm(info), ident, target, self.c.boolean(0.3))
+        return (
+            "mgr",
+            method,
+            kind,
+            self.perm(info),
+            ident,
+            target,
+            self.c.boolean(0.3),
+        )
 
     def _multi(self) -> Op:
         info = self.info()
         method = self.c.choice(["assign_perms", "remove_perms", "set_perms"])
         count = self.c.integer(0, 4)
-        perms = tuple(self.perm(info, strange=self.c.boolean(0.1)) for _ in range(count))
-        return ("multi", method, perms, self.single_ident(), ("o", info.key, self.obj_index()))
+        perms = tuple(
+            self.perm(info, strange=self.c.boolean(0.1)) for _ in range(count)
+        )
+        return (
+            "multi",
+            method,
+            perms,
+            self.single_ident(),
+            ("o", info.key, self.obj_index()),
+        )
 
     def _form(self) -> Op:
         info = self.info()
         codes = self.c.subset(list(info.codenames), 0, len(info.codenames))
         if self.c.boolean(0.1):
             codes = [*codes, "nope"]
-        return ("form", self.single_ident(), ("o", info.key, self.obj_index()), tuple(codes))
+        return (
+            "form",
+            self.single_ident(),
+            ("o", info.key, self.obj_index()),
+            tuple(codes),
+        )
 
     def _mixin(self) -> Op:
         info = self.info()
@@ -744,7 +793,9 @@ def opening_moves(spec: WorldSpec, chooser: Any, count: int) -> list[Op]:
     for _ in range(count):
         info = generator.info()
         if chooser.boolean(0.3) and spec.groups:
-            moves.append(("member", generator.user_index(), generator.group_index(), True))
+            moves.append(
+                ("member", generator.user_index(), generator.group_index(), True)
+            )
         else:
             moves.append(
                 (

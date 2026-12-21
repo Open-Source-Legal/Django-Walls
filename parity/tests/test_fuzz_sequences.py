@@ -28,7 +28,9 @@ def draw_spec(chooser: RandomChooser) -> WorldSpec:
     )
 
 
-def episode(seed: str, *, length: int = 40, probes_per_step: int = 2, final_probes: int = 80):
+def episode(
+    seed: str, *, length: int = 40, probes_per_step: int = 2, final_probes: int = 80
+):
     chooser = RandomChooser(seed)
     spec = draw_spec(chooser)
     op_gen = OpGenerator(spec, chooser)

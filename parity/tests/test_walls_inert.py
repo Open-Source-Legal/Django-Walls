@@ -21,7 +21,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from django.contrib.auth.models import Group, User
+from django.contrib.auth.models import Group
 from django.test import override_settings
 from django.utils import timezone
 
@@ -30,7 +30,7 @@ from parity.harness import engine
 from parity.harness.choosers import RandomChooser
 from parity.harness.ops import OpGenerator
 from parity.harness.probes import ProbeGenerator, lean_battery
-from parity.harness.world import MODEL_KEYS, MODELS, World, WorldSpec
+from parity.harness.world import MODEL_KEYS, MODELS, World, WorldSpec, create_user
 from walls import barriers
 from walls.models import Wall
 from walls.shortcuts import resolve_permissions
@@ -40,13 +40,15 @@ pytestmark = pytest.mark.django_db
 
 def build_decoys(world: World, chooser: RandomChooser) -> int:
     """Surround the world with walls, none of which is in anybody's way."""
-    stranger = User.objects.create(username="parity-stranger")
+    stranger = create_user("parity-stranger")
     strangers = Group.objects.create(name="parity-strangers")
     stranger.groups.add(strangers)
     insiders = [world.user(i) for i in range(len(world.users))]
     insiders += [world.group(j) for j in range(len(world.groups))]
     objects = [
-        world.obj(key, index) for key, rows in world.objects.items() for index in range(len(rows))
+        world.obj(key, index)
+        for key, rows in world.objects.items()
+        for index in range(len(rows))
     ]
     now = timezone.now()
     built = 0
@@ -56,9 +58,13 @@ def build_decoys(world: World, chooser: RandomChooser) -> int:
         if chooser.boolean(0.4) and world.objects:
             info = MODELS[chooser.choice(list(world.objects))]
             scope = resolve_permissions(
-                f"parityapp.{code}" for code in chooser.subset(list(info.codenames), 1, 3) if code != "share"
+                f"parityapp.{code}"
+                for code in chooser.subset(list(info.codenames), 1, 3)
+                if code != "share"
             )
-        reason = chooser.choice(["inactive", "expired", "future", "strangers", "empty screen"])
+        reason = chooser.choice(
+            ["inactive", "expired", "future", "strangers", "empty screen"]
+        )
         fields: dict = {}
         kind = chooser.choice([Wall.Kind.EXCLUDE, Wall.Kind.INCLUDE])
         parties = chooser.subset(insiders, 0, 3)
@@ -85,7 +91,9 @@ SETTINGS = [
 ]
 
 
-@pytest.mark.parametrize("settings_", SETTINGS, ids=["enforced", "superusers-exempt", "not-enforced"])
+@pytest.mark.parametrize(
+    "settings_", SETTINGS, ids=["enforced", "superusers-exempt", "not-enforced"]
+)
 @pytest.mark.parametrize("shard", range(4))
 def test_decoy_walls_change_no_answer(settings_, shard):
     with override_settings(**settings_):
@@ -132,4 +140,7 @@ def test_a_wall_that_is_in_the_way_is_noticed():
     # Checks, lists and reports all see the wall.
     assert {"checker", "gofu", "guwp"} <= kinds, kinds
     with override_settings(WALLS_ENFORCE_WALLS=False):
-        assert engine.run(spec, ops, final_probes=lean_battery(spec), setup=wall_off) is None
+        assert (
+            engine.run(spec, ops, final_probes=lean_battery(spec), setup=wall_off)
+            is None
+        )

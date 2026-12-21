@@ -88,15 +88,19 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "Django~=${{ matrix.django }}.0" -e ".[parity,postgres]"
       - name: Check for missing migrations
-        run: python -m django makemigrations parityapp --check --dry-run --settings=parity.settings
-      - name: Compare (SQLite)
-        if: matrix.database == 'sqlite'
-        run: python -m pytest parity -n auto
-      - name: Compare (PostgreSQL)
+        run: |
+          python -m django makemigrations --check --dry-run --settings=parity.settings
+          python -m django makemigrations --check --dry-run --settings=parity.settings_members
+      - name: Database
         if: matrix.database == 'postgres'
+        run: echo "WALLS_TEST_DATABASE_URL=postgres://walls:walls@localhost:5432/walls" >> "$GITHUB_ENV"
+      - name: Compare
+        run: python -m pytest parity -n auto --dist worksteal
+      - name: Compare with a custom user model
+        # UUID keys and e-mail addresses for users: parity/members/models.py.
         env:
-          WALLS_TEST_DATABASE_URL: postgres://walls:walls@localhost:5432/walls
-        run: python -m pytest parity -n auto
+          PARITY_SCALE: "0.5"
+        run: python -m pytest parity -n auto --dist worksteal --ds=parity.settings_members
 
   package:
     # Proves on every push that a release would build: the same build and

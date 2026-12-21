@@ -51,7 +51,10 @@ def _switches(key: str) -> list:
         ("user holds change", grant(change, ("u", USER), target)),
         ("group holds change", grant(change, ("g", GROUP), target)),
         ("user holds view model-wide", grant(f"{APP}.{view}", ("u", USER), ("none",))),
-        ("group holds change model-wide", grant(f"{APP}.{change}", ("g", GROUP), ("none",))),
+        (
+            "group holds change model-wide",
+            grant(f"{APP}.{change}", ("g", GROUP), ("none",)),
+        ),
         ("user is a superuser", lambda on: ("flag", USER, "is_superuser", on)),
         ("user is inactive", lambda on: ("flag", USER, "is_active", not on)),
     ]
@@ -68,7 +71,9 @@ def _gray_walk(switches: list) -> list:
     return walk
 
 
-def _questions(key: str, *, flag_sets=ALL_FLAGS, parts=("lists", "objects")) -> list[Probe]:
+def _questions(
+    key: str, *, flag_sets=ALL_FLAGS, parts=("lists", "objects")
+) -> list[Probe]:
     """Everything the read APIs can be asked about the two permissions.
 
     ``lists`` are ``get_objects_for_user`` / ``get_objects_for_group`` under
@@ -86,17 +91,24 @@ def _questions(key: str, *, flag_sets=ALL_FLAGS, parts=("lists", "objects")) -> 
             for flags in flag_sets:
                 probes.append(("gofu", ("u", USER), perms, klass, flags, "keys"))
             for any_perm, accept_global in itertools.product((False, True), repeat=2):
-                probes.append(("gofg", GROUP, perms, klass, any_perm, accept_global, "keys"))
+                probes.append(
+                    ("gofg", GROUP, perms, klass, any_perm, accept_global, "keys")
+                )
     if "objects" in parts:
         for index in (OBJECT, BYSTANDER):
             target = ("o", key, index)
             probes += [("perms", ("u", USER), target), ("perms", ("g", GROUP), target)]
-            probes += [("backend", ("u", USER), target), ("django", ("u", USER), target)]
+            probes += [
+                ("backend", ("u", USER), target),
+                ("django", ("u", USER), target),
+            ]
         for ident in (("u", USER), ("g", GROUP)):
             probes.append(("checker", ident, key, (), "none"))
             probes.append(("checker", ident, key, (), "all"))
         target = ("o", key, OBJECT)
-        for attach, superusers, group_users in itertools.product((False, True), repeat=3):
+        for attach, superusers, group_users in itertools.product(
+            (False, True), repeat=3
+        ):
             for only in onlys:
                 probes.append(("guwp", target, attach, superusers, group_users, only))
         for attach in (False, True):
@@ -131,7 +143,12 @@ REPRESENTATIVES = ("case", "folder", "doc", "hybrid")
 #: From ``PARITY_SCALE=2`` (the nightly soak) nothing is sampled: every model
 #: gets every test.
 SOAK = SCALE >= 2
-FEW_FLAGS = [ALL_FLAGS[0], ALL_FLAGS[-1], (True, False, True, True), (True, True, False, True)]
+FEW_FLAGS = [
+    ALL_FLAGS[0],
+    ALL_FLAGS[-1],
+    (True, False, True, True),
+    (True, True, False, True),
+]
 
 
 @pytest.mark.parametrize("key", MODEL_KEYS)

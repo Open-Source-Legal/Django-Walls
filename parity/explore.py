@@ -56,7 +56,9 @@ def main(argv: list[str] | None = None) -> int:
 
     elapsed = time.monotonic() - started
     failed = sum(len(found) for found in groups.values())
-    print(f"{options.episodes} episodes in {elapsed:.1f}s: {failed} failed, {len(groups)} kind(s)")
+    print(
+        f"{options.episodes} episodes in {elapsed:.1f}s: {failed} failed, {len(groups)} kind(s)"
+    )
     for signature, found in sorted(groups.items(), key=lambda item: -len(item[1])):
         print("=" * 78)
         print(f"{len(found)} x {signature!r}")
@@ -67,10 +69,16 @@ def main(argv: list[str] | None = None) -> int:
 def _signature(failure) -> tuple:
     if failure.kind == "op":
         op = failure.ops[failure.step]
-        shape = tuple(part[0] if isinstance(part, tuple) and part else part for part in op[:5])
+        shape = tuple(
+            part[0] if isinstance(part, tuple) and part else part for part in op[:5]
+        )
         return ("op", shape, repr(failure.outcomes))
     disagreement = failure.disagreements[0]
-    return ("probe", disagreement.probe[0], failure.ops[failure.step][0] if failure.ops else None)
+    return (
+        "probe",
+        disagreement.probe[0],
+        failure.ops[failure.step][0] if failure.ops else None,
+    )
 
 
 if __name__ == "__main__":

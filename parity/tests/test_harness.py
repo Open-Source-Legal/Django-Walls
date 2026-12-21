@@ -11,7 +11,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
-from django.contrib.auth.models import Group, Permission, User
+from django.contrib.auth.models import Group, Permission
 
 import walls.shortcuts
 from parity.harness import engine
@@ -19,7 +19,7 @@ from parity.harness.choosers import RandomChooser
 from parity.harness.ops import OpGenerator, opening_moves
 from parity.harness.probes import full_battery, permission_census, stored_rows
 from parity.harness.sides import GUARDIAN, SIDES, WALLS
-from parity.harness.world import MODELS, World, WorldSpec
+from parity.harness.world import MODELS, World, WorldSpec, create_user
 from parity.parityapp import models as app
 
 pytestmark = pytest.mark.django_db
@@ -46,7 +46,9 @@ def test_each_library_resolves_its_own_storage():
                 getattr(app, prefix + user_suffix) if user_suffix else generic[side][0]
             ), (side, key)
             assert group_model is (
-                getattr(app, prefix + group_suffix) if group_suffix else generic[side][1]
+                getattr(app, prefix + group_suffix)
+                if group_suffix
+                else generic[side][1]
             ), (side, key)
             # ...which is also what the world's storage table claims.
             assert user_model.objects.is_generic() == (info.user_storage == "generic")
@@ -54,7 +56,7 @@ def test_each_library_resolves_its_own_storage():
 
 
 def test_a_grant_is_stored_by_one_library_and_invisible_to_the_other():
-    user = User.objects.create(username="solo")
+    user = create_user("solo")
     group = Group.objects.create(name="solo")
     user.groups.add(group)
     for key, info in MODELS.items():
@@ -65,7 +67,10 @@ def test_a_grant_is_stored_by_one_library_and_invisible_to_the_other():
             for holder in (user, group):
                 writer.shortcuts.assign_perm(code, holder, obj)
                 assert code in writer.shortcuts.get_perms(holder, obj), (key, writer)
-                assert code not in reader.shortcuts.get_perms(holder, obj), (key, writer)
+                assert code not in reader.shortcuts.get_perms(holder, obj), (
+                    key,
+                    writer,
+                )
                 assert stored_rows(writer, world) and not stored_rows(reader, world)
                 assert writer.shortcuts.remove_perm(code, holder, obj)[0] == 1
                 assert not stored_rows(writer, world)
@@ -171,7 +176,9 @@ def test_a_checker_that_grants_everything_is_caught():
 
 def test_shrinking_keeps_the_failure_and_drops_the_noise():
     real = walls.shortcuts.get_objects_for_user
-    with mock.patch.object(walls.shortcuts, "get_objects_for_user", _ignoring_groups(real)):
+    with mock.patch.object(
+        walls.shortcuts, "get_objects_for_user", _ignoring_groups(real)
+    ):
         failure = _fuzz_finds_a_disagreement()
         assert failure is not None
         small = engine.shrink(failure)

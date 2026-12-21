@@ -11,7 +11,7 @@ is named, documented and pinned by a test. Nothing else is excused.
 
 ```bash
 pip install -e ".[parity]"
-python -m pytest parity -n auto
+python -m pytest parity -n auto --dist worksteal
 ```
 
 SQLite in memory by default. For PostgreSQL:
@@ -19,6 +19,14 @@ SQLite in memory by default. For PostgreSQL:
 ```bash
 WALLS_TEST_DATABASE_URL=postgres://user:password@localhost:5432/walls \
     python -m pytest parity -n auto
+```
+
+Most projects have their own user model. The whole suite also runs with one
+whose primary key is a UUID and whose `USERNAME_FIELD` is an e-mail address
+(`members/models.py`):
+
+```bash
+python -m pytest parity -n auto --ds=parity.settings_members
 ```
 
 ## What runs
@@ -31,6 +39,9 @@ WALLS_TEST_DATABASE_URL=postgres://user:password@localhost:5432/walls \
 | `test_views` | Grid sampling | `permission_required`, `PermissionRequiredMixin` (sync and async), `PermissionListMixin`, `LoginRequiredMixin`, `get_40x_or_None`: redirect, 403, 404, raise or let through. |
 | `test_orphans` | Parameter grid over random worlds | `clean_orphan_obj_perms` and its management command remove the same rows however the run is batched, skipped and resumed. |
 | `test_noncanonical_keys` | Table of hostile inputs | Keys the API never writes but a table can contain: `"01"`, `"+1"`, upper-case UUIDs, out-of-range integers. |
+| `test_stray_rows` | Planted data | Grants of another model's permission, which guardian's bulk calls can store and a migrated database can contain, change no answer. |
+| `test_admin` | Same requests to two admin sites | The object-permission screens: who gets in, where a submission leads, what it stores, what a narrowed change list shows. |
+| `test_migration_import` | Fuzzed guardian histories | After `walls.0002` has copied guardian's tables, Walls answers as guardian does from the originals. |
 | `test_walls_inert` | Seeded random sequences | A database full of walls that are in nobody's way (inactive, expired, about other people) changes no answer. |
 | `test_divergences` | One test per entry | Each documented difference, shown from both sides. |
 | `test_corpus` | Replay | Every disagreement found so far, kept as a regression test. |
@@ -74,9 +85,12 @@ python -m parity.explore --episodes 500 --seed anything
 | `PARITY_SCALE` | `1` | Multiplies the number of fuzz episodes and Hypothesis examples. From `2` the exhaustive tests cover every model instead of one per storage variant. |
 | `PARITY_SEED` | `0` | Base seed. The default is fixed so that CI is reproducible; any other value explores different sequences (and lets Hypothesis choose its own). |
 
-At scale 1 the suite runs about 480 random episodes of up to 40 operations,
-about 800 Hypothesis examples and about 1,700 exhaustively enumerated states,
-and asks well over a million questions of each library. The scheduled soak
+At scale 1 the suite takes each library through about 1,200 separate
+histories and 15,000 operations, and asks about 200,000 questions (a question
+is one call such as `get_objects_for_user(...)`, or one checker asked about
+every permission of a model). pytest prints the totals at the end of a run.
+That is 5 to 10 minutes on four cores; `--dist worksteal` helps, because a
+few tests are much longer than the rest. The scheduled soak
 (`.github/workflows/parity-soak.yml`) runs at a higher scale with a new seed
 every night.
 

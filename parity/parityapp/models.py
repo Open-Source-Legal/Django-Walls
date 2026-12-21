@@ -27,6 +27,7 @@ codename is only unique within one content type.
 
 import uuid
 
+from django.conf import settings
 from django.db import models
 from guardian.models import GroupObjectPermissionAbstract as GuardianGenericGroupBase
 from guardian.models import GroupObjectPermissionBase as GuardianGroupBase
@@ -200,7 +201,11 @@ class Memo(models.Model):
 
     name = models.CharField(max_length=100, default="")
     owner = models.ForeignKey(
-        "auth.User", null=True, blank=True, on_delete=models.CASCADE, related_name="+"
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="+",
     )
     team = models.ForeignKey(
         "auth.Group", null=True, blank=True, on_delete=models.CASCADE, related_name="+"

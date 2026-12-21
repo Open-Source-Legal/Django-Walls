@@ -38,10 +38,16 @@ PAIRS = [
 
 
 def stray_permissions(owner: str) -> list[Permission]:
-    return list(Permission.objects.filter(content_type__app_label="parityapp", content_type__model=owner))
+    return list(
+        Permission.objects.filter(
+            content_type__app_label="parityapp", content_type__model=owner
+        )
+    )
 
 
-def plant(world: World, key: str, owner: str, index: int, kinds=("user", "group")) -> int:
+def plant(
+    world: World, key: str, owner: str, index: int, kinds=("user", "group")
+) -> int:
     info = MODELS[key]
     ctype = ContentType.objects.get_for_model(info.model)
     obj = world.obj(key, index)
@@ -52,19 +58,33 @@ def plant(world: World, key: str, owner: str, index: int, kinds=("user", "group"
             model = side.perm_model(kind, info.model)
             for permission in stray_permissions(owner):
                 if model.objects.is_generic():
-                    row = model(**{kind: who}, permission=permission, content_type=ctype, object_pk=str(obj.pk))
+                    row = model(
+                        **{kind: who},
+                        permission=permission,
+                        content_type=ctype,
+                        object_pk=str(obj.pk),
+                    )
                 else:
-                    row = model(**{kind: who}, permission=permission, content_object=obj)
+                    row = model(
+                        **{kind: who}, permission=permission, content_object=obj
+                    )
                 model.objects.bulk_create([row])
                 planted += 1
     return planted
 
 
 def everything(spec: WorldSpec) -> list[tuple]:
-    flags = [ALL_FLAGS[0], (True, True, True, True), (False, False, False, False), (False, True, True, False)]
+    flags = [
+        ALL_FLAGS[0],
+        (True, True, True, True),
+        (False, False, False, False),
+        (False, True, True, False),
+    ]
     probes = full_battery(spec, flags=flags)
     key = spec.models[0]
-    for ident, prefetch in itertools.product((("u", 1), ("g", 0)), ("list", "queryset")):
+    for ident, prefetch in itertools.product(
+        (("u", 1), ("g", 0)), ("list", "queryset")
+    ):
         probes.append(("checker", ident, key, (0, 1), prefetch))
     for ident in (("u", 1), ("g", 0)):
         probes.append(("tag", ident, ("o", key, 0), False))
@@ -149,7 +169,9 @@ def test_guardian_honours_a_foreign_permission_once_it_is_prefetched():
     case, user = world.obj("case", 0), world.user(1)
     for side in SIDES:
         model = side.perm_model("user", case)
-        model.objects.bulk_create([model(user=user, permission=share, content_object=case)])
+        model.objects.bulk_create(
+            [model(user=user, permission=share, content_object=case)]
+        )
         # Asked plainly, both say no...
         assert not side.core.ObjectPermissionChecker(user).has_perm("share", case)
     answers = {}

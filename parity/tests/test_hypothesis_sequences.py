@@ -23,7 +23,9 @@ from parity.harness.world import MODEL_KEYS, WorldSpec
 pytestmark = pytest.mark.django_db
 
 
-def _spec(chooser: HypothesisChooser, models: tuple[str, ...] | None = None) -> WorldSpec:
+def _spec(
+    chooser: HypothesisChooser, models: tuple[str, ...] | None = None
+) -> WorldSpec:
     if models is None:
         models = tuple(chooser.subset(list(MODEL_KEYS), 1, 2))
     return WorldSpec(

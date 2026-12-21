@@ -9,9 +9,11 @@ change list shows.
 from __future__ import annotations
 
 import itertools
+import uuid
 
 import pytest
-from django.contrib.auth.models import Group, Permission, User
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
 from django.test import Client, RequestFactory
 from django.urls import reverse
 
@@ -19,15 +21,17 @@ from parity.admin_sites import SITES
 from parity.conftest import SEED
 from parity.harness import ops as ops_module
 from parity.harness.choosers import RandomChooser
-from parity.harness.ops import opening_moves
+from parity.harness.ops import exception_name, opening_moves
 from parity.harness.probes import stored_rows
 from parity.harness.sides import GUARDIAN, MODEL_BACKEND, SIDES, WALLS, Side
-from parity.harness.world import World, WorldSpec
+from parity.harness.world import World, WorldSpec, create_user
 from parity.parityapp import models as app
 
 pytestmark = pytest.mark.django_db
 
-SPEC = WorldSpec(models=("case", "folder", "doc", "label"), users=3, groups=2, objects=2)
+SPEC = WorldSpec(
+    models=("case", "folder", "doc", "label"), users=3, groups=2, objects=2
+)
 
 
 @pytest.fixture
@@ -44,14 +48,15 @@ def world():
 def staff():
     """Administrators of each kind the screens distinguish."""
     made = {
-        "superuser": User.objects.create(username="boss", is_staff=True, is_superuser=True),
-        "staff": User.objects.create(username="clerk", is_staff=True),
-        "editor": User.objects.create(username="editor", is_staff=True),
-        "auditor": User.objects.create(username="auditor", is_staff=True),
-        "outsider": User.objects.create(username="visitor"),
+        "superuser": create_user("boss", is_staff=True, is_superuser=True),
+        "staff": create_user("clerk", is_staff=True),
+        "editor": create_user("editor", is_staff=True),
+        "auditor": create_user("auditor", is_staff=True),
+        "outsider": create_user("visitor"),
     }
     model_perms = Permission.objects.filter(
-        content_type__app_label="parityapp", content_type__model__in=["case", "folder", "doc", "memo"]
+        content_type__app_label="parityapp",
+        content_type__model__in=["case", "folder", "doc", "memo"],
     )
     made["editor"].user_permissions.set(model_perms)
     # django-guardian's own model permissions: the "reinforced" admin asks
@@ -77,20 +82,30 @@ def request_as(side: Side, user, method: str, path: str, data=None):
     client = Client()
     if user is not None:
         client.force_login(user, backend=MODEL_BACKEND)
-    with side.installed():
-        response = getattr(client, method)(path, data or {})
+    try:
+        with side.installed():
+            response = getattr(client, method)(path, data or {})
+    except Exception as exc:  # noqa: BLE001 - a view that raises is an answer too
+        return None, ("raises", exception_name(exc))
     location = response.headers.get("Location", "")
-    return response, (response.status_code, location.replace(f"/{side.name}/", "/<site>/"))
+    return response, (
+        response.status_code,
+        location.replace(f"/{side.name}/", "/<site>/"),
+    )
 
 
 def both(user, method: str, name: str, args: tuple, data=None) -> tuple:
-    return tuple(request_as(side, user, method, url(side, name, *args), data) for side in SIDES)
+    return tuple(
+        request_as(side, user, method, url(side, name, *args), data) for side in SIDES
+    )
 
 
 def perms_in_context(response, variable: str) -> list:
     """``{user or group: [codenames]}`` from a rendered screen, comparably."""
     mapping = response.context[variable]
-    return sorted((holder.pk, sorted(codenames)) for holder, codenames in mapping.items())
+    return sorted(
+        (holder.pk, sorted(codenames)) for holder, codenames in mapping.items()
+    )
 
 
 # --------------------------------------------------------------- who gets in
@@ -118,15 +133,26 @@ def test_who_may_open_the_screens(world, staff, model):
 
 def test_missing_objects_and_holders(world, staff):
     boss = staff["superuser"]
+    # A well-formed key that belongs to nobody, whatever the user's key type.
+    nobody = type(boss.pk)(987654) if isinstance(boss.pk, int) else uuid.uuid4()
     for name, args in [
         ("case_permissions", (987654,)),
         ("case_permissions_manage_user", (987654, world.user(1).pk)),
-        ("case_permissions_manage_user", (world.pk("case", 0), 987654)),
+        ("case_permissions_manage_user", (world.pk("case", 0), nobody)),
         ("case_permissions_manage_group", (world.pk("case", 0), 987654)),
         ("folder_permissions_manage_group", (987654, world.group(0).pk)),
     ]:
         (_, theirs), (_, ours) = both(boss, "get", name, args)
         assert theirs == ours == (404, ""), (name, args)
+    # Keys that are not keys at all: whatever happens, happens in both.
+    for name, args in [
+        ("case_permissions", ("not-a-key",)),
+        ("case_permissions_manage_user", (world.pk("case", 0), "not-a-key")),
+        ("case_permissions_manage_group", (world.pk("case", 0), "not-a-key")),
+        ("doc_permissions", ("not-a-uuid",)),
+    ]:
+        (_, theirs), (_, ours) = both(boss, "get", name, args)
+        assert theirs == ours, (name, args)
 
 
 def test_screens_can_be_switched_off(world, staff):
@@ -141,9 +167,13 @@ def test_screens_can_be_switched_off(world, staff):
 @pytest.mark.parametrize("model", ["case", "folder", "doc"])
 def test_the_overview_lists_the_same_grants(world, staff, model):
     for index in (0, 1):
-        (theirs, _), (ours, _) = both(staff["superuser"], "get", f"{model}_permissions", (world.pk(model, index),))
+        (theirs, _), (ours, _) = both(
+            staff["superuser"], "get", f"{model}_permissions", (world.pk(model, index),)
+        )
         for variable in ("users_perms", "groups_perms"):
-            assert perms_in_context(theirs, variable) == perms_in_context(ours, variable), (model, variable)
+            assert perms_in_context(theirs, variable) == perms_in_context(
+                ours, variable
+            ), (model, variable)
         assert [holder.pk for holder in theirs.context["users_perms"]] == [
             holder.pk for holder in ours.context["users_perms"]
         ], "users are listed in a different order"
@@ -164,7 +194,9 @@ def test_choosing_a_user_or_group(world, staff):
     ]
     statuses = set()
     for data in submissions:
-        (theirs_response, theirs), (ours_response, ours) = both(boss, "post", "case_permissions", (case,), data)
+        (theirs_response, theirs), (ours_response, ours) = both(
+            boss, "post", "case_permissions", (case,), data
+        )
         assert theirs == ours, data
         statuses.add(ours[0])
         if ours[0] == 200:
@@ -183,15 +215,28 @@ def test_saving_permissions_stores_the_same_grants(world, staff, model, kind):
     codes = list(MODELS[model].codenames)
     holder = world.user(1).pk if kind == "user" else world.group(0).pk
     obj = world.pk(model, 0)
-    submissions = [codes[:2], codes[1:4], [], codes, [codes[0], "not-a-permission"], [codes[-1]]]
+    submissions = [
+        codes[:2],
+        codes[1:4],
+        [],
+        codes,
+        [codes[0], "not-a-permission"],
+        [codes[-1]],
+    ]
     for picked in submissions:
         (theirs_response, theirs), (ours_response, ours) = both(
-            staff["superuser"], "post", f"{model}_permissions_manage_{kind}", (obj, holder), {"permissions": picked}
+            staff["superuser"],
+            "post",
+            f"{model}_permissions_manage_{kind}",
+            (obj, holder),
+            {"permissions": picked},
         )
         assert theirs == ours, picked
         assert stored_rows(GUARDIAN, world) == stored_rows(WALLS, world), picked
         if ours[0] == 200:  # rejected: the same field complained
-            assert sorted(theirs_response.context["form"].errors) == sorted(ours_response.context["form"].errors)
+            assert sorted(theirs_response.context["form"].errors) == sorted(
+                ours_response.context["form"].errors
+            )
     who = world.user(1) if kind == "user" else world.group(0)
     for side in SIDES:
         held = (
@@ -212,7 +257,11 @@ def narrowed(side: Side, user, **options) -> list:
     request = RequestFactory().get("/")
     request.user = user
     with side.installed():
-        return sorted(admin_class(model, SITES[side.name]).get_queryset(request).values_list("pk", flat=True))
+        return sorted(
+            admin_class(model, SITES[side.name])
+            .get_queryset(request)
+            .values_list("pk", flat=True)
+        )
 
 
 def test_change_list_narrowing(world, staff):
@@ -229,8 +278,14 @@ def test_change_list_narrowing(world, staff):
             side.shortcuts.assign_perm("change_folder", team, folder)
     option_sets = [
         {},
-        {"user_can_access_owned_objects_only": True, "user_owned_objects_field": "owner"},
-        {"user_can_access_owned_by_group_objects_only": True, "group_owned_objects_field": "team"},
+        {
+            "user_can_access_owned_objects_only": True,
+            "user_owned_objects_field": "owner",
+        },
+        {
+            "user_can_access_owned_by_group_objects_only": True,
+            "group_owned_objects_field": "team",
+        },
         {
             "user_can_access_owned_objects_only": True,
             "user_owned_objects_field": "owner",
@@ -241,15 +296,26 @@ def test_change_list_narrowing(world, staff):
     permitted = [
         {"permitted_objects_perms": "view_folder"},
         {"permitted_objects_perms": ["view_folder", "change_folder"]},
-        {"permitted_objects_perms": ["view_folder", "change_folder"], "permitted_objects_any_perm": False},
-        {"permitted_objects_perms": ("delete_folder",), "permitted_objects_accept_global_perms": True},
+        {
+            "permitted_objects_perms": ["view_folder", "change_folder"],
+            "permitted_objects_any_perm": False,
+        },
+        {
+            "permitted_objects_perms": ("delete_folder",),
+            "permitted_objects_accept_global_perms": True,
+        },
         {"permitted_objects_perms": ()},
     ]
-    option_sets += [{"model": app.Folder, "user_can_access_permitted_objects_only": True, **extra} for extra in permitted]
+    option_sets += [
+        {"model": app.Folder, "user_can_access_permitted_objects_only": True, **extra}
+        for extra in permitted
+    ]
     sizes = set()
-    for options, user in itertools.product(option_sets, [clerk, editor, staff["superuser"]]):
+    for options, user in itertools.product(
+        option_sets, [clerk, editor, staff["superuser"]]
+    ):
         theirs, ours = (narrowed(side, user, **dict(options)) for side in SIDES)
-        assert theirs == ours, (options, user.username)
+        assert theirs == ours, (options, str(user))
         sizes.add(len(ours))
     assert len(sizes) > 2, "narrowing never narrowed"
 
@@ -262,14 +328,28 @@ def test_inline_permissions(world, staff):
         library = importlib.import_module(f"{side.name}.admin")
         from django.contrib import admin
 
-        inline_class = type("Inline", (library.GuardedInlineAdminMixin, admin.TabularInline), {"model": app.Folder})
+        inline_class = type(
+            "Inline",
+            (library.GuardedInlineAdminMixin, admin.TabularInline),
+            {"model": app.Folder},
+        )
         inline = inline_class(app.Folder, SITES[side.name])
-        for role, obj_index, action in itertools.product(staff, (None, 0, 1), ("add", "view", "change", "delete")):
+        for role, obj_index, action in itertools.product(
+            staff, (None, 0, 1), ("add", "view", "change", "delete")
+        ):
             request = RequestFactory().get("/")
-            request.user = User.objects.get(pk=staff[role].pk)
+            request.user = get_user_model().objects.get(pk=staff[role].pk)
             obj = None if obj_index is None else world.obj("folder", obj_index)
             with side.installed():
-                answers.add((side.name, role, obj_index, action, getattr(inline, f"has_{action}_permission")(request, obj)))
+                answers.add(
+                    (
+                        side.name,
+                        role,
+                        obj_index,
+                        action,
+                        getattr(inline, f"has_{action}_permission")(request, obj),
+                    )
+                )
     for name, *rest in [a for a in answers if a[0] == "walls"]:
         assert ("guardian", *rest) in answers, rest
     assert {a[-1] for a in answers} == {True, False}

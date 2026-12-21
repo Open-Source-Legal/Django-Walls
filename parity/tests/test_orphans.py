@@ -19,7 +19,9 @@ from parity.harness.world import World, WorldSpec
 
 pytestmark = pytest.mark.django_db
 
-SPEC = WorldSpec(models=("folder", "doc", "label", "ledger", "case"), users=2, groups=2, objects=4)
+SPEC = WorldSpec(
+    models=("folder", "doc", "label", "ledger", "case"), users=2, groups=2, objects=4
+)
 
 
 def a_world_with_orphans(seed: str) -> World:
@@ -61,7 +63,11 @@ ARGUMENTS = [
 ]
 
 
-@pytest.mark.parametrize("arguments", ARGUMENTS, ids=lambda a: ",".join(f"{k}={v}" for k, v in a.items()) or "defaults")
+@pytest.mark.parametrize(
+    "arguments",
+    ARGUMENTS,
+    ids=lambda a: ",".join(f"{k}={v}" for k, v in a.items()) or "defaults",
+)
 def test_the_same_rows_are_removed(arguments):
     removed_something = False
     for number in range(scaled(12)):
@@ -70,7 +76,10 @@ def test_the_same_rows_are_removed(arguments):
             before = len(stored_rows(GUARDIAN, world))
             counts = [side.utils.clean_orphan_obj_perms(**arguments) for side in SIDES]
             assert counts[0] == counts[1], (number, arguments, counts)
-            assert stored_rows(GUARDIAN, world) == stored_rows(WALLS, world), (number, arguments)
+            assert stored_rows(GUARDIAN, world) == stored_rows(WALLS, world), (
+                number,
+                arguments,
+            )
             assert before - len(stored_rows(WALLS, world)) == counts[1]
             removed_something |= counts[1] > 0
             transaction.set_rollback(True)
@@ -95,7 +104,9 @@ def test_resuming_in_steps_removes_what_one_run_removes():
                         skip += 1  # nothing shifted: move on to the next batch
                 remaining = stored_rows(side, world)
                 side.utils.clean_orphan_obj_perms()
-                assert stored_rows(side, world) == remaining, "a resumed run left orphans behind"
+                assert (
+                    stored_rows(side, world) == remaining
+                ), "a resumed run left orphans behind"
                 totals[side] = total
                 transaction.set_rollback(True)
         assert totals[GUARDIAN] == totals[WALLS], number
@@ -103,7 +114,12 @@ def test_resuming_in_steps_removes_what_one_run_removes():
 
 @pytest.mark.parametrize(
     "options",
-    [{}, {"batch_size": 2}, {"batch_size": 3, "max_batches": 1}, {"batch_size": 2, "skip_batches": 1}],
+    [
+        {},
+        {"batch_size": 2},
+        {"batch_size": 3, "max_batches": 1},
+        {"batch_size": 2, "skip_batches": 1},
+    ],
     ids=str,
 )
 def test_management_command(options):
@@ -130,7 +146,9 @@ def test_direct_tables_never_hold_orphans():
         for side in SIDES:
             side.utils.clean_orphan_obj_perms()
             rows = stored_rows(side, world)
-            alive = {str(record["pk"]) for record in world.objects["case"] if record["alive"]}
+            alive = {
+                str(record["pk"]) for record in world.objects["case"] if record["alive"]
+            }
             direct = [row for row in rows if row[0] == "direct"]
             assert all(row[5] in alive for row in direct)
         transaction.set_rollback(True)

@@ -31,7 +31,9 @@ pytestmark = pytest.mark.django_db
 
 migration = importlib.import_module("walls.migrations.0002_import_guardian_permissions")
 #: Models whose grants live in the generic tables, which is what is imported.
-SPEC = WorldSpec(models=("folder", "doc", "label", "ledger", "filing"), users=3, groups=2, objects=3)
+SPEC = WorldSpec(
+    models=("folder", "doc", "label", "ledger", "filing"), users=3, groups=2, objects=3
+)
 
 
 def run_import() -> None:
@@ -106,7 +108,13 @@ def test_import_is_repeatable_and_keeps_what_walls_already_has():
 def test_import_without_guardian_tables_does_nothing():
     class NoGuardian:
         def table_names(self, cursor):
-            return [name for name in type(connection.introspection).table_names(connection.introspection, cursor) if not name.startswith("guardian_")]
+            return [
+                name
+                for name in type(connection.introspection).table_names(
+                    connection.introspection, cursor
+                )
+                if not name.startswith("guardian_")
+            ]
 
     world = World.build(SPEC)
     GUARDIAN.shortcuts.assign_perm("view_folder", world.user(1), world.obj("folder", 0))

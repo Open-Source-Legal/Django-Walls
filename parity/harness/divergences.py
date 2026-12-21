@@ -251,7 +251,9 @@ def _parts(op: tuple) -> tuple[str, tuple, tuple, tuple] | None:
         if _is_bulk_target(target) and not _is_bulk_ident(ident):
             return (f"bulk_{op[0]}_perm", perm, ident, target)
         if _is_bulk_ident(ident) and not _is_bulk_target(target):
-            many = "assign_perm_to_many" if op[0] == "assign" else "remove_perm_from_many"
+            many = (
+                "assign_perm_to_many" if op[0] == "assign" else "remove_perm_from_many"
+            )
             return (many, perm, ident, target)
         return (f"{op[0]}_perm", perm, ident, target)
     if op[0] == "mgr":
@@ -270,7 +272,9 @@ def _foreign_permission(perm: tuple, target: tuple) -> bool:
 
 def _unsaved(target: tuple) -> bool:
     info = _target_info(target)
-    return target[0] == "new" and info is not None and info.pk_kind in ("auto", "bigint")
+    return (
+        target[0] == "new" and info is not None and info.pk_kind in ("auto", "bigint")
+    )
 
 
 def bulk_assign_by_effective_perm(world: World, op: tuple) -> bool:
@@ -338,7 +342,9 @@ def _probe_models(probe: tuple) -> list[str]:
     return [key for key, info in MODELS.items() if codes & set(info.codenames)]
 
 
-def guardian_cannot_answer(world: World, probe: tuple, guardian_answer: Any) -> str | None:
+def guardian_cannot_answer(
+    world: World, probe: tuple, guardian_answer: Any
+) -> str | None:
     """The slug of the documented way django-guardian failed here, if it did.
 
     ``mixed-storage-several-perms``: ``TypeError`` for a model with one
@@ -356,14 +362,17 @@ def guardian_cannot_answer(world: World, probe: tuple, guardian_answer: Any) -> 
             return "mixed-storage-several-perms"
     if guardian_answer == ("raises", "DataError") and connection.vendor == "postgresql":
         if any(
-            info.pk_kind == "uuid" and "generic" in (info.user_storage, info.group_storage)
+            info.pk_kind == "uuid"
+            and "generic" in (info.user_storage, info.group_storage)
             for info in infos
         ):
             return "uuid-keys-in-shared-generic-table"
     return None
 
 
-def anonymous_row_missing_no_object(world: World, probe: tuple, theirs: Any, ours: Any) -> bool:
+def anonymous_row_missing_no_object(
+    world: World, probe: tuple, theirs: Any, ours: Any
+) -> bool:
     """guardian failing to find the anonymous user for a check that has no
     object to check. (``anonymous-row-missing-no-object``)"""
     if probe[0] != "backend" or probe[1] != ("anon",):

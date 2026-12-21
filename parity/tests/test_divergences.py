@@ -14,24 +14,26 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from django.contrib.auth.models import AnonymousUser, Group, Permission, User
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
 from parity.harness import divergences, engine
 from parity.harness.probes import compare, stored_rows
 from parity.harness.sides import GUARDIAN, WALLS, auto_prefetch
-from parity.harness.world import World, WorldSpec
+from parity.harness.world import World, WorldSpec, create_user, users_named
 from parity.parityapp import models as app
 
 pytestmark = pytest.mark.django_db
 
 g, w = GUARDIAN.shortcuts, WALLS.shortcuts
+User = get_user_model()
 
 
 @pytest.fixture
 def user():
-    return User.objects.create(username="associate")
+    return create_user("associate")
 
 
 @pytest.fixture
@@ -47,9 +49,13 @@ def fresh(user):
 
 def test_the_catalogue_is_documented():
     readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
-    section = readme.split("## Differences from django-guardian", 1)[1].split("\n## ", 1)[0]
+    section = readme.split("## Differences from django-guardian", 1)[1].split(
+        "\n## ", 1
+    )[0]
     for divergence in divergences.CATALOGUE:
-        assert divergence.summary in section, f"README does not mention: {divergence.summary}"
+        assert (
+            divergence.summary in section
+        ), f"README does not mention: {divergence.summary}"
     assert len({d.slug for d in divergences.CATALOGUE}) == len(divergences.CATALOGUE)
 
 
@@ -59,7 +65,9 @@ class TestBulkGrantGoesByStoredRows:
         folder = app.Folder.objects.create()
         for lib in (g, w):
             lib.assign_perm("view_folder", group, folder)
-            created = lib.assign_perm("view_folder", fresh(user), app.Folder.objects.all())
+            created = lib.assign_perm(
+                "view_folder", fresh(user), app.Folder.objects.all()
+            )
             assert len(created) == (0 if lib is g else 1)
 
         user.groups.remove(group)
@@ -234,7 +242,7 @@ class TestObjPermMixinsUseTheDirectTable:
 def test_a_check_without_an_object_does_not_need_the_anonymous_row(
     django_assert_num_queries,
 ):
-    User.objects.filter(username="AnonymousUser").delete()
+    users_named("AnonymousUser").delete()
     guardian_backend = GUARDIAN.backends.ObjectPermissionBackend()
     walls_backend = WALLS.backends.ObjectPermissionBackend()
     with pytest.raises(User.DoesNotExist):
@@ -290,7 +298,9 @@ def test_where_guardian_cannot_answer_the_reference_still_catches_a_wrong_answer
     with mock.patch.object(
         walls.shortcuts,
         "get_objects_for_user",
-        lambda user, perms, klass=None, **kw: real(user, perms, klass, **{**kw, "any_perm": True}),
+        lambda user, perms, klass=None, **kw: real(
+            user, perms, klass, **{**kw, "any_perm": True}
+        ),
     ):
         failure = engine.run(spec, ops, final_probes=[probe])
     assert failure is not None and "the reference says" in failure.report()
@@ -311,7 +321,10 @@ def test_a_manager_comes_back_as_a_queryset(user):
     # Without the early return both hand back a queryset.
     User.objects.filter(pk=user.pk).update(is_superuser=False)
     for lib in (g, w):
-        assert isinstance(lib.get_objects_for_user(fresh(user), "view_case", app.Case.objects), QuerySet)
+        assert isinstance(
+            lib.get_objects_for_user(fresh(user), "view_case", app.Case.objects),
+            QuerySet,
+        )
 
 
 # ---------------------------------------- uuid-keys-in-shared-generic-table
@@ -328,7 +341,9 @@ def test_uuid_keys_next_to_other_keys_in_the_generic_table(user):
         lib.assign_perm("change_doc", user, docs[0])
         lib.assign_perm("view_doc", user, docs[1])
     asked = (["view_doc", "change_doc"], app.Doc.objects.distinct())
-    assert list(w.get_objects_for_user(fresh(user), *asked, use_groups=False)) == [docs[0]]
+    assert list(w.get_objects_for_user(fresh(user), *asked, use_groups=False)) == [
+        docs[0]
+    ]
     try:
         with transaction.atomic():
             theirs = list(g.get_objects_for_user(fresh(user), *asked, use_groups=False))
@@ -347,7 +362,10 @@ def test_a_codename_is_listed_once_however_often_it_is_granted(user, group):
         lib.assign_perm("view_folder", group, folder)
         lib.assign_perm("view_folder", second, folder)
         lib.assign_perm("view_folder", user, folder)
-    assert sorted(g.get_group_perms(fresh(user), folder)) == ["view_folder", "view_folder"]
+    assert sorted(g.get_group_perms(fresh(user), folder)) == [
+        "view_folder",
+        "view_folder",
+    ]
     assert list(w.get_group_perms(fresh(user), folder)) == ["view_folder"]
 
     for side in (GUARDIAN, WALLS):
@@ -371,7 +389,10 @@ def test_prefetching_again_replaces_what_the_checker_knew(user):
         side.shortcuts.assign_perm("change_folder", user, folder)
         checkers[side].prefetch_perms([folder])
     # guardian appends to what it had; Walls starts over.
-    assert sorted(checkers[GUARDIAN].get_perms(folder)) == ["change_folder", "view_folder"]
+    assert sorted(checkers[GUARDIAN].get_perms(folder)) == [
+        "change_folder",
+        "view_folder",
+    ]
     assert checkers[WALLS].get_perms(folder) == ["change_folder"]
 
 
@@ -394,7 +415,9 @@ def test_auto_prefetch_loads_one_model_at_a_time(user):
 
 # ------------------------------------------------------------ steering
 def test_steering_is_limited_to_the_documented_cases():
-    world = World.build(WorldSpec(models=("case", "folder"), users=1, groups=1, objects=1))
+    world = World.build(
+        WorldSpec(models=("case", "folder"), users=1, groups=1, objects=1)
+    )
     steer = divergences.steer_around
     case, folder = ("o", "case", 0), ("o", "folder", 0)
     assert steer(world, ("mixin", "add", ("u", 1), ("s", "view_case"), case))
@@ -420,5 +443,9 @@ def test_excused_probe_answers_are_narrow():
     raises = {"has_perm": ("raises", "DoesNotExist")}
     assert excused(world, probe, raises, {"has_perm": False})
     assert not excused(world, probe, raises, {"has_perm": True})
-    assert not excused(world, ("backend", ("u", 1), ("none",)), raises, {"has_perm": False})
-    assert not excused(world, ("backend", ("anon",), ("o", "case", 0)), raises, {"has_perm": False})
+    assert not excused(
+        world, ("backend", ("u", 1), ("none",)), raises, {"has_perm": False}
+    )
+    assert not excused(
+        world, ("backend", ("anon",), ("o", "case", 0)), raises, {"has_perm": False}
+    )

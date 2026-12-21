@@ -76,7 +76,11 @@ def answer(side: Side, world: World, user_ref: tuple, call) -> tuple:
                 response = call(request)
         except Exception as exc:  # noqa: BLE001 - the failure is the answer
             return ("raises", exception_name(exc))
-    return (response.status_code, response.headers.get("Location"), response.content.decode())
+    return (
+        response.status_code,
+        response.headers.get("Location"),
+        response.content.decode(),
+    )
 
 
 def both(world: World, user_ref: tuple, build) -> tuple:
@@ -135,7 +139,9 @@ def test_permission_required_decorator(seed):
         )
     )
     answers = set()
-    for settings_, options, perm, (lookup_name, lookup), user_ref, index in sample(grid, seed):
+    for settings_, options, perm, (lookup_name, lookup), user_ref, index in sample(
+        grid, seed
+    ):
         pk = world.pk("case", index)
 
         def build(side, options=options, perm=perm, lookup=lookup, pk=pk):
@@ -150,7 +156,9 @@ def test_permission_required_decorator(seed):
     assert {200, 302, 403, 404, "raises"} <= answers, answers
 
 
-@pytest.mark.parametrize("name", ["permission_required_or_403", "permission_required_or_404"])
+@pytest.mark.parametrize(
+    "name", ["permission_required_or_403", "permission_required_or_404"]
+)
 def test_permission_required_shortcuts(name):
     world = a_world(f"{SEED}:views:shortcuts")
     for perm, user_ref, index, accept in itertools.product(
@@ -160,7 +168,9 @@ def test_permission_required_shortcuts(name):
 
         def build(side, perm=perm, pk=pk, accept=accept):
             decorator = getattr(side.decorators, name)
-            view = decorator(perm, (app.Folder, "pk", "pk"), accept_global_perms=accept)(ok)
+            view = decorator(
+                perm, (app.Folder, "pk", "pk"), accept_global_perms=accept
+            )(ok)
             return lambda request: view(request, pk=pk)
 
         theirs, ours = both(world, user_ref, build)
@@ -227,7 +237,9 @@ def test_the_decorated_view_keeps_its_identity():
         """Docstring."""
 
     for side in SIDES:
-        wrapped = side.decorators.permission_required(f"{APP}.view_case", (app.Case, "pk", "pk"))(my_view)
+        wrapped = side.decorators.permission_required(
+            f"{APP}.view_case", (app.Case, "pk", "pk")
+        )(my_view)
         assert (wrapped.__name__, wrapped.__doc__) == ("my_view", "Docstring.")
 
 
@@ -240,7 +252,11 @@ MIXIN_ATTRIBUTES = [
     {"accept_global_perms": True},
     {"any_perm": True},
     {"any_perm": True, "accept_global_perms": True, "return_403": True},
-    {"return_403": True, "raise_exception": True, "object_permission_denied_message": "no"},
+    {
+        "return_403": True,
+        "raise_exception": True,
+        "object_permission_denied_message": "no",
+    },
 ]
 REQUIRED = [
     f"{APP}.view_case",
@@ -252,7 +268,9 @@ REQUIRED = [
 ]
 
 
-def required_mixin_view(side: Side, world: World, index: int, required, attributes: dict, how: str):
+def required_mixin_view(
+    side: Side, world: World, index: int, required, attributes: dict, how: str
+):
     calls = []
     obj = world.obj("case", index)
 
@@ -407,9 +425,12 @@ def test_get_40x_or_none(seed):
     ]
     switches = list(itertools.product((False, True), repeat=4))
     grid = list(itertools.product(perm_lists, switches, USERS, (True, False)))
-    for perms, (return_403, return_404, accept_global, any_perm), user_ref, with_obj in sample(
-        grid, seed
-    ):
+    for (
+        perms,
+        (return_403, return_404, accept_global, any_perm),
+        user_ref,
+        with_obj,
+    ) in sample(grid, seed):
 
         def build(side):
             def call(request):
@@ -427,7 +448,14 @@ def test_get_40x_or_none(seed):
             return call
 
         theirs, ours = both(world, user_ref, build)
-        assert theirs == ours, (perms, return_403, return_404, accept_global, any_perm, user_ref)
+        assert theirs == ours, (
+            perms,
+            return_403,
+            return_404,
+            accept_global,
+            any_perm,
+            user_ref,
+        )
 
 
 def test_views_are_not_all_answering_the_same(django_assert_max_num_queries):

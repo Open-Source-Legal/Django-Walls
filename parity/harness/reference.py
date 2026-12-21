@@ -85,10 +85,16 @@ def snapshot(world: World) -> Snapshot:
                 if info.model._meta.model_name == model_name:
                     snap.grants[(kind, who, key)][str(target)].add(code)
     User = get_user_model()
-    for user_id, group_id in User.groups.through.objects.values_list("user_id", "group_id"):
+    # The column that points at the user is named after the user model.
+    groups, own = User._meta.get_field("groups"), User._meta.get_field(
+        "user_permissions"
+    )
+    for user_id, group_id in groups.remote_field.through.objects.values_list(
+        f"{groups.m2m_field_name()}_id", f"{groups.m2m_reverse_field_name()}_id"
+    ):
         snap.memberships[user_id].add(group_id)
-    for user_id, perm_id in User.user_permissions.through.objects.values_list(
-        "user_id", "permission_id"
+    for user_id, perm_id in own.remote_field.through.objects.values_list(
+        f"{own.m2m_field_name()}_id", f"{own.m2m_reverse_field_name()}_id"
     ):
         snap.model_level[("user", user_id)].add(permissions[perm_id])
     for group_id, perm_id in Group.permissions.through.objects.values_list(
@@ -99,7 +105,9 @@ def snapshot(world: World) -> Snapshot:
     return snap
 
 
-def _question(world: World, perms: tuple, klass: tuple) -> tuple[str, set[str], list] | None:
+def _question(
+    world: World, perms: tuple, klass: tuple
+) -> tuple[str, set[str], list] | None:
     """``(model key, codenames, candidate keys)`` or ``None`` if not modelled."""
     from parity.harness.probes import _klass
 
@@ -161,7 +169,11 @@ def objects_for_user(world: World, probe: tuple) -> set[str] | None:
             owned = set(snap.model_level.get(("user", record["pk"]), ()))
             for group in groups:
                 owned |= snap.model_level.get(("group", group), set())
-            held_globally = {code for code in codenames if any(p[0] == APP and p[2] == code for p in owned)}
+            held_globally = {
+                code
+                for code in codenames
+                if any(p[0] == APP and p[2] == code for p in owned)
+            }
         remaining = codenames - held_globally
         if held_globally and (not remaining or flags[ANY_PERM]):
             return set(candidates)

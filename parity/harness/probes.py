@@ -132,7 +132,10 @@ def _queryset_answer(queryset: Any, post: str, ordered: bool) -> Any:
         rest = queryset.exclude(pk=first.pk) if first is not None else queryset
         return ("chain", None if first is None else str(first.pk), _keys(rest))
     if post == "values":
-        return ("values", sorted(str(pk) for pk in queryset.values_list("pk", flat=True)))
+        return (
+            "values",
+            sorted(str(pk) for pk in queryset.values_list("pk", flat=True)),
+        )
     if ordered:
         return ("ordered", [str(obj.pk) for obj in queryset])
     return ("keys", _keys(queryset))
@@ -160,7 +163,9 @@ def _ask_perms(side: Side, world: World, probe: Probe) -> Any:
     }
 
 
-def _checker_answers(checker: Any, obj_for: Any, indexes: Iterable[int], names: Iterable[str]) -> Any:
+def _checker_answers(
+    checker: Any, obj_for: Any, indexes: Iterable[int], names: Iterable[str]
+) -> Any:
     answers: dict[str, Any] = {}
     for index in indexes:
         answers[f"get_perms[{index}]"] = _attempt(
@@ -271,7 +276,9 @@ def _ask_backend(side: Side, world: World, probe: Probe) -> Any:
             lambda: backend.has_perm(_user_for_read(world, user_ref, side), name, obj())
         )
     answers["get_all_permissions"] = _attempt(
-        lambda: _names(backend.get_all_permissions(_user_for_read(world, user_ref, side), obj()))
+        lambda: _names(
+            backend.get_all_permissions(_user_for_read(world, user_ref, side), obj())
+        )
     )
     answers["get_group_permissions"] = _attempt(
         lambda: _names(
@@ -355,7 +362,9 @@ def _ask_guwp(side: Side, world: World, probe: Probe) -> Any:
             only_with_perms_in=None if only is None else list(only),
         )
         if attach:
-            return sorted((str(user.pk), _names(perms)) for user, perms in result.items())
+            return sorted(
+                (str(user.pk), _names(perms)) for user, perms in result.items()
+            )
         return _keys(result)
 
     return _attempt(run)
@@ -408,7 +417,16 @@ def stored_rows(side: Side, world: World) -> list[tuple]:
         for content_type, who, permission, object_pk in generic.objects.values_list(
             "content_type_id", f"{kind}_id", "permission_id", "object_pk"
         ):
-            rows.add(("generic", kind, content_type, who, world.codename(permission), object_pk))
+            rows.add(
+                (
+                    "generic",
+                    kind,
+                    content_type,
+                    who,
+                    world.codename(permission),
+                    object_pk,
+                )
+            )
         for key in world.objects:
             model = side.perm_model(kind, MODELS[key].model)
             if model is generic or model in seen:
@@ -417,7 +435,9 @@ def stored_rows(side: Side, world: World) -> list[tuple]:
             for who, permission, target in model.objects.values_list(
                 f"{kind}_id", "permission_id", "content_object_id"
             ):
-                rows.add(("direct", kind, key, who, world.codename(permission), str(target)))
+                rows.add(
+                    ("direct", kind, key, who, world.codename(permission), str(target))
+                )
     return sorted(rows, key=repr)
 
 
@@ -490,7 +510,9 @@ def compare(world: World, probe: Probe) -> Disagreement | None:
     return Disagreement(probe, theirs, ours)
 
 
-def _compare_lists(world: World, probe: Probe, theirs: Any, ours: Any) -> Disagreement | None:
+def _compare_lists(
+    world: World, probe: Probe, theirs: Any, ours: Any
+) -> Disagreement | None:
     """``get_objects_for_user`` / ``_for_group``: two libraries and a reference.
 
     Where both libraries answer, they must agree, and the reference (see
@@ -502,12 +524,16 @@ def _compare_lists(world: World, probe: Probe, theirs: Any, ours: Any) -> Disagr
     if theirs == ours:
         if wanted is not None and theirs[0] in ("keys", "values", "ordered"):
             if sorted(theirs[1]) != sorted(wanted):
-                return Disagreement(probe, theirs, ("the reference says", sorted(wanted)))
+                return Disagreement(
+                    probe, theirs, ("the reference says", sorted(wanted))
+                )
         return None
     if not divergences.guardian_cannot_answer(world, probe, theirs):
         return Disagreement(probe, theirs, ours)
     if wanted is None:
-        return Disagreement(probe, ("guardian failed and the reference has no answer", theirs), ours)
+        return Disagreement(
+            probe, ("guardian failed and the reference has no answer", theirs), ours
+        )
     plain = ask(WALLS, world, (*probe[:-1], "values"))
     if plain == ("values", sorted(wanted)):
         return None
@@ -605,7 +631,9 @@ class ProbeGenerator:
             return None
         picked = self.c.subset(list(info.codenames), 0, 2)
         if self.c.boolean(0.1):
-            picked.append(self.c.choice(["nope", *MODELS[self.c.choice(MODEL_KEYS)].codenames]))
+            picked.append(
+                self.c.choice(["nope", *MODELS[self.c.choice(MODEL_KEYS)].codenames])
+            )
         return tuple(picked)
 
     def probe(self) -> Probe:
@@ -652,7 +680,12 @@ class ProbeGenerator:
             prefetch = self.c.choice(["none", "list", "queryset", "all"])
             return ("checker", self.ident(), info.key, indexes, prefetch)
         if kind == "kept":
-            return ("kept", self.ident(), info.key, self.c.integer(0, self.spec.objects - 1))
+            return (
+                "kept",
+                self.ident(),
+                info.key,
+                self.c.integer(0, self.spec.objects - 1),
+            )
         if kind == "perms":
             return ("perms", self.ident(), self.target(info))
         if kind == "backend":
@@ -711,7 +744,14 @@ def full_battery(spec: WorldSpec, *, flags: Iterable[tuple] = ALL_FLAGS) -> list
             ):
                 for only in (None, (), (focus[0],), (focus[0], focus[2])):
                     probes.append(
-                        ("guwp", target, attach, with_superusers, with_group_users, only)
+                        (
+                            "guwp",
+                            target,
+                            attach,
+                            with_superusers,
+                            with_group_users,
+                            only,
+                        )
                     )
             for attach in (False, True):
                 for only in (None, (), (focus[0],), (focus[0], focus[2])):
@@ -724,7 +764,9 @@ def full_battery(spec: WorldSpec, *, flags: Iterable[tuple] = ALL_FLAGS) -> list
                     )
         for group_index in range(spec.groups):
             for perms in perm_sets:
-                for any_perm, accept_global_perms in itertools.product((True, False), repeat=2):
+                for any_perm, accept_global_perms in itertools.product(
+                    (True, False), repeat=2
+                ):
                     probes.append(
                         (
                             "gofg",
@@ -772,10 +814,19 @@ def lean_battery(spec: WorldSpec) -> list[Probe]:
             probes.append(("backend" if position % 2 else "django", user_ref, target))
             for perms in perm_sets:
                 flags = ALL_FLAGS[next(turn) % len(ALL_FLAGS)]
-                probes.append(("gofu", user_ref, perms, ("model", info.key), flags, "keys"))
+                probes.append(
+                    ("gofu", user_ref, perms, ("model", info.key), flags, "keys")
+                )
             # ...and the defaults, which is what most callers use.
             probes.append(
-                ("gofu", user_ref, perm_sets[1], ("model", info.key), ALL_FLAGS[0], "keys")
+                (
+                    "gofu",
+                    user_ref,
+                    perm_sets[1],
+                    ("model", info.key),
+                    ALL_FLAGS[0],
+                    "keys",
+                )
             )
         for group_index in range(spec.groups):
             for perms in perm_sets:

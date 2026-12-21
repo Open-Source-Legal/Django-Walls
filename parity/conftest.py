@@ -63,7 +63,9 @@ def pytest_sessionfinish(session):
 def pytest_testnodedown(node, error):
     from parity.harness.engine import TALLY
 
-    for name, count in getattr(node, "workeroutput", {}).get("parity_tally", {}).items():
+    for name, count in (
+        getattr(node, "workeroutput", {}).get("parity_tally", {}).items()
+    ):
         TALLY[name] += count
 
 

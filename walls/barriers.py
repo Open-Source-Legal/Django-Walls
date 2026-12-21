@@ -190,9 +190,7 @@ def _pk_values(rows: QuerySet, model: type[models.Model], ctype: Any) -> QuerySe
             key_field = CharField()
         return rows.annotate(
             _pk=Case(
-                When(
-                    content_type=ctype, object_pk__regex=_UUID_KEY + end, then=as_key
-                ),
+                When(content_type=ctype, object_pk__regex=_UUID_KEY + end, then=as_key),
                 output_field=key_field,
             )
         ).values("_pk")
@@ -292,7 +290,7 @@ def filter_under_slice(queryset: QuerySet, condition: Q) -> QuerySet:
     if query is None or not query.is_sliced:
         return queryset.filter(condition)
     low, high = query.low_mark, query.high_mark
-    clone = queryset._chain()
+    clone = queryset.all()
     clone.query.clear_limits()
     clone = clone.filter(condition)
     clone.query.set_limits(low, high)

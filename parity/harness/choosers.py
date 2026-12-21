@@ -31,7 +31,9 @@ class RandomChooser:
     def boolean(self, chance: float = 0.5) -> bool:
         return self.rng.random() < chance
 
-    def subset(self, options: Sequence[Any], low: int = 0, high: int | None = None) -> list:
+    def subset(
+        self, options: Sequence[Any], low: int = 0, high: int | None = None
+    ) -> list:
         high = len(options) if high is None else min(high, len(options))
         low = min(low, high)
         return self.rng.sample(list(options), self.rng.randint(low, high))
@@ -64,7 +66,9 @@ class HypothesisChooser:
     def boolean(self, chance: float = 0.5) -> bool:
         return self.data.draw(self.st.booleans())
 
-    def subset(self, options: Sequence[Any], low: int = 0, high: int | None = None) -> list:
+    def subset(
+        self, options: Sequence[Any], low: int = 0, high: int | None = None
+    ) -> list:
         high = len(options) if high is None else min(high, len(options))
         low = min(low, high)
         indexes = self.data.draw(
