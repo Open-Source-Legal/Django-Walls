@@ -89,8 +89,9 @@ At scale 1 the suite takes each library through about 1,200 separate
 histories and 15,000 operations, and asks about 200,000 questions (a question
 is one call such as `get_objects_for_user(...)`, or one checker asked about
 every permission of a model). pytest prints the totals at the end of a run.
-That is 5 to 10 minutes on four cores; `--dist worksteal` helps, because a
-few tests are much longer than the rest. The scheduled soak
+That is about ten minutes on four cores with SQLite and twice that with
+PostgreSQL; `--dist worksteal` helps, because a few tests are much longer
+than the rest. The scheduled soak
 (`.github/workflows/parity-soak.yml`) runs at a higher scale with a new seed
 every night.
 

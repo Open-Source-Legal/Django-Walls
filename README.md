@@ -440,7 +440,7 @@ the same answer to every question:
 
 ```bash
 pip install -e ".[parity]"
-python -m pytest parity -n auto --dist worksteal            # 5 to 10 minutes
+python -m pytest parity -n auto --dist worksteal            # about ten minutes
 PARITY_SCALE=10 PARITY_SEED=$RANDOM python -m pytest parity -n auto   # a soak
 ```
 

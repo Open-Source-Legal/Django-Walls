@@ -111,13 +111,25 @@ def _question(
     """``(model key, codenames, candidate keys)`` or ``None`` if not modelled."""
     from parity.harness.probes import _klass
 
+    names = [perms[1]] if perms[0] == "one" else list(perms[1])
+    if klass[0] == "none":
+        # No klass: the model is the one the app-labelled permissions belong
+        # to. Modelled when every name carries the label and they agree.
+        owners = set()
+        for name in names:
+            label, _, code = name.rpartition(".")
+            if label != APP or code == "share":
+                return None
+            owners.update(k for k in world.objects if code in MODELS[k].codenames)
+        if len(owners) != 1 or not names:
+            return None
+        klass = ("model", owners.pop())
     if klass[0] not in ("model", "manager", "qs"):
         return None
     if klass[0] == "qs" and klass[2] in ("sliced", "values"):
         return None
     key = klass[1]
     info = MODELS[key]
-    names = [perms[1]] if perms[0] == "one" else list(perms[1])
     codenames = set()
     for name in names:
         label, _, code = name.rpartition(".")
