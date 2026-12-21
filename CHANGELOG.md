@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-21)
 
 First release. Extracted from [OpenContracts](https://github.com/Open-Source-Legal/OpenContracts),
 where it replaced django-guardian.
