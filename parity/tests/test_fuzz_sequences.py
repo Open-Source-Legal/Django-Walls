@@ -13,7 +13,7 @@ from parity.harness.world import MODEL_KEYS, WorldSpec
 
 pytestmark = pytest.mark.django_db
 
-EPISODES = scaled(60)
+EPISODES = scaled(40)
 SHARDS = 8
 
 

@@ -126,31 +126,44 @@ def _walk(key: str, switches: list, **questions):
     return len(walk) - len(opening) + 1
 
 
-#: One model for each way grants are stored and keyed. The others join in
-#: when ``PARITY_SCALE`` is 2 or more (the nightly soak).
+#: One model for each way grants are stored and keyed.
 REPRESENTATIVES = ("case", "folder", "doc", "hybrid")
-EVERY_MODEL = MODEL_KEYS if SCALE >= 2 else REPRESENTATIVES
+#: From ``PARITY_SCALE=2`` (the nightly soak) nothing is sampled: every model
+#: gets every test.
+SOAK = SCALE >= 2
 FEW_FLAGS = [ALL_FLAGS[0], ALL_FLAGS[-1], (True, False, True, True), (True, True, False, True)]
 
 
-@pytest.mark.parametrize("key", EVERY_MODEL)
+@pytest.mark.parametrize("key", MODEL_KEYS)
 def test_every_grant_combination_object_by_object(key):
-    """The seven grant bits, 128 states: every per-object API, with
-    ``get_objects_for_user`` under a few combinations of its switches."""
-    switches = _switches(key)[:7]
-    assert _walk(key, switches, flag_sets=FEW_FLAGS) == 128
+    """What can be asked about one object - checks, checkers, backends, who
+    holds what - depends on five things: the two direct grants, the two group
+    grants and the membership. All 32 combinations, on every model."""
+    switches = _switches(key)[:5]
+    assert _walk(key, switches, parts=("objects",)) == 32
 
 
-@pytest.mark.parametrize("key", ("case", "folder") if SCALE < 2 else EVERY_MODEL)
+@pytest.mark.parametrize("key", MODEL_KEYS if SOAK else ("case", "folder"))
 def test_every_grant_combination_under_every_switch(key):
-    """The same 128 states: ``get_objects_for_user`` under all 16
+    """The lists also depend on model-level permissions: seven bits, 128
+    states, and in each one ``get_objects_for_user`` under all 16
     combinations of use_groups, any_perm, with_superuser and
     accept_global_perms, for no, one and both permissions."""
     switches = _switches(key)[:7]
     assert _walk(key, switches, flag_sets=ALL_FLAGS, parts=("lists",)) == 128
 
 
-@pytest.mark.parametrize("key", ("case", "folder") if SCALE < 2 else EVERY_MODEL)
+@pytest.mark.parametrize("key", [k for k in MODEL_KEYS if k not in ("case", "folder")])
+def test_every_grant_combination_under_some_switches(key):
+    """The same 128 states on the other models, whose SQL differs (keys,
+    tables) but whose rule does not: four combinations of the switches."""
+    if SOAK:
+        pytest.skip("covered by test_every_grant_combination_under_every_switch")
+    switches = _switches(key)[:7]
+    assert _walk(key, switches, flag_sets=FEW_FLAGS, parts=("lists",)) == 128
+
+
+@pytest.mark.parametrize("key", MODEL_KEYS if SOAK else ("case", "folder"))
 def test_every_grant_combination_for_superusers_and_inactive_users(key):
     """Superuser and inactive change which code answers. Five grant bits
     under all four combinations of the two flags: 128 states."""
@@ -160,15 +173,18 @@ def test_every_grant_combination_for_superusers_and_inactive_users(key):
 
 
 def test_all_nine_bits_at_once():
-    """Nothing held back: 512 states on generic storage, asked lightly."""
+    """Nothing held back: 512 states on generic storage, the lists asked
+    under the defaults and their opposites."""
     if SCALE < 1:
         pytest.skip("needs PARITY_SCALE >= 1")
     flags = [(True, False, True, True), (False, True, True, False)]
     assert _walk("doc", _switches("doc"), flag_sets=flags, parts=("lists",)) == 512
 
 
-@pytest.mark.parametrize("key", ("case", "folder"))
+@pytest.mark.parametrize("key", MODEL_KEYS if SOAK else ("case", "folder"))
 def test_every_grant_combination_with_auto_prefetch(key):
-    switches = _switches(key)[:6]
+    """AUTO_PREFETCH changes how a checker learns what it knows, so it is
+    the per-object questions that are asked again."""
+    switches = _switches(key)[:5]
     with auto_prefetch():
-        assert _walk(key, switches, flag_sets=FEW_FLAGS[2:]) == 64
+        assert _walk(key, switches, parts=("objects",)) == 32

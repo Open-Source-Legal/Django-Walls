@@ -191,3 +191,17 @@ class Filing(Case):
 
     class Meta:
         permissions = [("serve_filing", "Can serve filing")]
+
+
+# -------------------------------------------------------------- admin only
+class Memo(models.Model):
+    """Has an owner and a team, for the admin's "owned objects only" options.
+    Not a target of the fuzzers."""
+
+    name = models.CharField(max_length=100, default="")
+    owner = models.ForeignKey(
+        "auth.User", null=True, blank=True, on_delete=models.CASCADE, related_name="+"
+    )
+    team = models.ForeignKey(
+        "auth.Group", null=True, blank=True, on_delete=models.CASCADE, related_name="+"
+    )

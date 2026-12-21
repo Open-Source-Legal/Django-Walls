@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+A guardian-parity suite (`parity/`) now runs django-guardian and Walls side
+by side on the same models and requires the same answer to every question:
+seeded random sequences, property-based search, exhaustive enumeration of
+every way a permission can be held, and differential tests of the views,
+admin, orphan cleanup and data migration. Everything below was found by it.
+The README's "Differences from django-guardian" is now the complete, tested
+list.
+
+Aligned with django-guardian:
+
+- `assign_perm` / `remove_perm` with an empty queryset of users or groups
+  return `None` and do not look at the permission.
+- `assign_perm(perm, user_or_group, queryset)` raises for an unknown or
+  foreign permission even when the queryset is empty.
+- `get_objects_for_user` accepts a sliced queryset where everything is
+  allowed (superuser, model-level permission) instead of raising `TypeError`.
+  Walled rows are taken off before the slice.
+- `clean_orphan_obj_perms` counts `skip_batches` and `max_batches` per table,
+  and ignores both without a `batch_size`.
+
+Fixed:
+
+- `get_objects_for_user` and `get_objects_for_group` never found objects in
+  the generic tables whose integer key has 19 digits.
+- `assign_perms` and `set_perms` failed on PostgreSQL when the same
+  permission was named twice.
+- `get_objects_for_user` listed an object for a stored key that only
+  *converts* to its key (`"01"`, `"-0"`, a UUID in upper case), although
+  `has_perm` denied it. A key now counts only as written, `str(obj.pk)`.
+- A stored grant of another model's permission (a database migrated from
+  django-guardian can contain some) was counted by
+  `get_objects_for_user(user, [])`, attached by `get_users_with_perms`, and
+  honoured by a prefetched checker and under `WALLS_AUTO_PREFETCH`.
+- Bulk grants stored the key `"None"` for an unsaved object. Every call now
+  raises `ObjectNotPersisted`.
+- `clean_orphan_obj_perms` raised `OverflowError` on SQLite for a key outside
+  the integer range.
+
 ## 0.1.0 (2026-12-21)
 
 First release. Extracted from [OpenContracts](https://github.com/Open-Source-Legal/OpenContracts),

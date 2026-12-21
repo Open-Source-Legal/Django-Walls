@@ -39,6 +39,9 @@ else:
 INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.admin",
     "guardian",
     "walls",
     "parity.parityapp",
@@ -60,12 +63,21 @@ GUARDIAN_USER_OBJ_PERMS_MODEL = "parityapp.GuardianGenericUser"
 GUARDIAN_GROUP_OBJ_PERMS_MODEL = "parityapp.GuardianGenericGroup"
 WALLS_USER_OBJ_PERMS_MODEL = "walls.UserObjectPermission"
 WALLS_GROUP_OBJ_PERMS_MODEL = "walls.GroupObjectPermission"
-MIDDLEWARE: list[str] = []
+MIDDLEWARE = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+]
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
         "APP_DIRS": True,
         "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
             # Both libraries ship a ``guardian_tags`` library; name each one.
             "libraries": {
                 "parity_guardian": "guardian.templatetags.guardian_tags",
@@ -76,6 +88,7 @@ TEMPLATES = [
     }
 ]
 ROOT_URLCONF = "parity.urls"
+STATIC_URL = "/static/"
 LOGIN_URL = "/login/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
