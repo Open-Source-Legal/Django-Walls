@@ -26,6 +26,9 @@ from parity.harness.world import World, WorldSpec
 
 Op = tuple
 
+#: How much work a run did, for the summary pytest prints at the end.
+TALLY = {"episodes": 0, "operations": 0, "questions": 0}
+
 
 @dataclass
 class Failure:
@@ -125,11 +128,13 @@ def run(
     """
     ops = list(ops)
     failure: Failure | None = None
+    TALLY["episodes"] += 1
     with transaction.atomic():
         world = World.build(spec)
         if setup is not None:
             setup(world)
         for index, op in enumerate(ops):
+            TALLY["operations"] += 1
             outcomes = ops_module.apply(world, op)
             if outcomes is not None and outcomes[0] != outcomes[1]:
                 failure = Failure(spec, ops, index, "op", outcomes=outcomes, seed=seed)
@@ -140,11 +145,14 @@ def run(
             wanted = [("rows",)]
             if probes_after_each is not None:
                 wanted.extend(probes_after_each(index, op))
+            TALLY["questions"] += len(wanted)
             found = compare_all(world, wanted)
             if found:
                 failure = Failure(spec, ops, index, "probe", disagreements=found, seed=seed)
                 break
         else:
+            final_probes = list(final_probes)
+            TALLY["questions"] += len(final_probes)
             found = compare_all(world, final_probes)
             if found:
                 failure = Failure(

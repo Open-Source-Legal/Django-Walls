@@ -48,3 +48,35 @@ def _clean_caches():
     clear_guardian()
     clear_walls()
     yield
+
+
+# ------------------------------------------------------------------ summary
+def pytest_sessionfinish(session):
+    """Workers hand their tallies to the controller (pytest-xdist)."""
+    from parity.harness.engine import TALLY
+
+    output = getattr(session.config, "workeroutput", None)
+    if output is not None:
+        output["parity_tally"] = dict(TALLY)
+
+
+def pytest_testnodedown(node, error):
+    from parity.harness.engine import TALLY
+
+    for name, count in getattr(node, "workeroutput", {}).get("parity_tally", {}).items():
+        TALLY[name] += count
+
+
+def pytest_terminal_summary(terminalreporter):
+    from django.db import connection
+
+    from parity.harness.engine import TALLY
+
+    if not TALLY["episodes"]:
+        return
+    terminalreporter.write_sep("-", "guardian parity")
+    terminalreporter.write_line(
+        f"{TALLY['episodes']:,} histories, {TALLY['operations']:,} operations and "
+        f"{TALLY['questions']:,} questions put to both libraries on {connection.vendor} "
+        f"(PARITY_SCALE={SCALE:g}, PARITY_SEED={SEED})."
+    )

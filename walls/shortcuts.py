@@ -301,8 +301,11 @@ def get_users_with_perms(
         return users
 
     people = list(users)
+    # What is attached are permissions of the object's own model, as a
+    # checker would report them. (Who is listed goes by any stored row.)
+    own = {"permission__content_type_id": ctype.pk}
     direct: dict[Any, set[str]] = defaultdict(set)
-    for user_id, codename in all_user_rows.filter(user__in=people).values_list(
+    for user_id, codename in all_user_rows.filter(user__in=people, **own).values_list(
         "user_id", "permission__codename"
     ):
         direct[user_id].add(codename)
@@ -314,7 +317,7 @@ def get_users_with_perms(
         memberships = group_memberships(user.pk for user in people)
     if effective and people:
         by_group: dict[Any, set[str]] = defaultdict(set)
-        for group_id, codename in all_group_rows.values_list(
+        for group_id, codename in all_group_rows.filter(**own).values_list(
             "group_id", "permission__codename"
         ):
             by_group[group_id].add(codename)
@@ -441,15 +444,17 @@ def _granted_q(
 
     ``permission_ids=None`` means "any permission at all".
     """
-    scope: dict[str, Any] = {}
-    if permission_ids is not None:
-        if not permission_ids:
-            return Q(pk__in=[])
-        scope = (
-            {"permission_id": permission_ids[0]}
-            if len(permission_ids) == 1
-            else {"permission_id__in": permission_ids}
-        )
+    if permission_ids is None:
+        # Any permission *of this model*: a table can hold a grant of another
+        # model's permission (django-guardian's bulk calls let one through),
+        # and that is not a permission on the object.
+        scope: dict[str, Any] = {"permission__content_type_id": ctype.pk}
+    elif not permission_ids:
+        return Q(pk__in=[])
+    elif len(permission_ids) == 1:
+        scope = {"permission_id": permission_ids[0]}
+    else:
+        scope = {"permission_id__in": permission_ids}
     if user is None:
         return Q(
             pk__in=_granted_pks(

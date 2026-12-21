@@ -1,0 +1,85 @@
+{
+ "note": "bulk_assign_perm must reject an unknown codename even when the queryset is empty (but not for an empty list, which both answer before looking).",
+ "spec": {
+  "models": [
+   "filing",
+   "case"
+  ],
+  "users": 1,
+  "groups": 1,
+  "objects": 1
+ },
+ "ops": [
+  [
+   "assign",
+   [
+    "s",
+    "."
+   ],
+   [
+    "u",
+    0
+   ],
+   [
+    "oq",
+    "filing",
+    []
+   ]
+  ],
+  [
+   "mgr",
+   "bulk_assign_perm",
+   "group",
+   [
+    "s",
+    "parityapp.nope"
+   ],
+   [
+    "g",
+    0
+   ],
+   [
+    "oq",
+    "filing",
+    []
+   ],
+   false
+  ],
+  [
+   "mgr",
+   "bulk_assign_perm",
+   "user",
+   [
+    "s",
+    "nope"
+   ],
+   [
+    "u",
+    1
+   ],
+   [
+    "ol",
+    "case",
+    []
+   ],
+   false
+  ],
+  [
+   "assign",
+   [
+    "s",
+    "nope"
+   ],
+   [
+    "u",
+    1
+   ],
+   [
+    "ol",
+    "case",
+    []
+   ]
+  ]
+ ],
+ "probes": []
+}

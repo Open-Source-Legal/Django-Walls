@@ -1,0 +1,116 @@
+{
+ "note": "Generic tables: keys of 19 digits (the 64-bit maximum and minimum, snowflake-style identifiers) were never matched by get_objects_for_user.",
+ "spec": {
+  "models": [
+   "ledger"
+  ],
+  "users": 1,
+  "groups": 1,
+  "objects": 4,
+  "key_offset": 5
+ },
+ "ops": [
+  [
+   "member",
+   1,
+   0,
+   true
+  ],
+  [
+   "assign",
+   [
+    "s",
+    "view_ledger"
+   ],
+   [
+    "u",
+    1
+   ],
+   [
+    "oall",
+    "ledger"
+   ]
+  ],
+  [
+   "assign",
+   [
+    "s",
+    "audit_ledger"
+   ],
+   [
+    "g",
+    0
+   ],
+   [
+    "oall",
+    "ledger"
+   ]
+  ]
+ ],
+ "probes": [
+  [
+   "gofu",
+   [
+    "u",
+    1
+   ],
+   [
+    "one",
+    "view_ledger"
+   ],
+   [
+    "model",
+    "ledger"
+   ],
+   [
+    true,
+    false,
+    true,
+    true
+   ],
+   "keys"
+  ],
+  [
+   "gofu",
+   [
+    "u",
+    1
+   ],
+   [
+    "many",
+    [
+     "view_ledger",
+     "audit_ledger"
+    ]
+   ],
+   [
+    "qs",
+    "ledger",
+    "all",
+    []
+   ],
+   [
+    true,
+    false,
+    true,
+    true
+   ],
+   "count"
+  ],
+  [
+   "gofg",
+   0,
+   [
+    "one",
+    "audit_ledger"
+   ],
+   [
+    "model",
+    "ledger"
+   ],
+   true,
+   false,
+   "keys"
+  ]
+ ]
+}

@@ -1,0 +1,113 @@
+# Parity with django-guardian
+
+Django Walls says it is a drop-in replacement for django-guardian. This
+directory is where that claim is checked.
+
+Both libraries are installed in one Django project. They are given the *same*
+models, users, groups and `Permission` rows; each keeps its grants in its own
+tables. Every operation is put through both, every question is put to both,
+and the answers have to match. Where they are meant to differ, the difference
+is named, documented and pinned by a test. Nothing else is excused.
+
+```bash
+pip install -e ".[parity]"
+python -m pytest parity -n auto
+```
+
+SQLite in memory by default. For PostgreSQL:
+
+```bash
+WALLS_TEST_DATABASE_URL=postgres://user:password@localhost:5432/walls \
+    python -m pytest parity -n auto
+```
+
+## What runs
+
+| Module | Technique | What it settles |
+| --- | --- | --- |
+| `test_fuzz_sequences` | Seeded random sequences, at volume | Long histories of grants, revocations, bulk calls, memberships, flags, deleted and re-created rows, misuse. Stored grants are compared after every operation, sampled questions after each one and at the end. |
+| `test_hypothesis_sequences` | Property-based search | The same generators driven by Hypothesis, which looks for inputs it has not tried and shrinks a failure to a few operations. Also runs each storage variant on its own, and with `AUTO_PREFETCH`. |
+| `test_exhaustive_lattice` | Exhaustive enumeration | One user, one group, one object, two permissions: all combinations of direct grant, group grant, membership, model-level permission, superuser and inactive, walked in Gray-code order, each asked under all 16 combinations of the `get_objects_for_user` switches. |
+| `test_views` | Grid sampling | `permission_required`, `PermissionRequiredMixin` (sync and async), `PermissionListMixin`, `LoginRequiredMixin`, `get_40x_or_None`: redirect, 403, 404, raise or let through. |
+| `test_orphans` | Parameter grid over random worlds | `clean_orphan_obj_perms` and its management command remove the same rows however the run is batched, skipped and resumed. |
+| `test_noncanonical_keys` | Table of hostile inputs | Keys the API never writes but a table can contain: `"01"`, `"+1"`, upper-case UUIDs, out-of-range integers. |
+| `test_walls_inert` | Seeded random sequences | A database full of walls that are in nobody's way (inactive, expired, about other people) changes no answer. |
+| `test_divergences` | One test per entry | Each documented difference, shown from both sides. |
+| `test_corpus` | Replay | Every disagreement found so far, kept as a regression test. |
+| `test_harness` | Mutation | The comparison is real: each library writes only its own tables, and a deliberately broken Walls is caught by the fuzzers. |
+
+The target models (`parityapp/models.py`) cover every way grants are stored
+and keyed: direct and generic tables and a mix of the two; auto, 64-bit, UUID
+and text keys; a multi-table-inheritance child; a proxy; and one custom
+codename shared by two models.
+
+## How a disagreement is reported
+
+```
+django-guardian and Walls disagree.
+seed: '0:1837'
+world: WorldSpec(models=('ledger',), users=1, groups=0, objects=4, key_offset=5)
+after 1 operation(s):
+    0  ('assign', ('s', 'view_ledger'), ('u', 1), ('oall', 'ledger'))
+1 probe(s) answered differently:
+  probe    ('gofu', ('u', 1), ('one', 'view_ledger'), ('model', 'ledger'), (True, False, True, True), 'keys')
+    guardian ('keys', ['-9223372036854775808', '1000000000000000000', ...])
+    walls    ('keys', [])
+to keep as a regression test, save under parity/corpus/:
+{"spec": {...}, "ops": [...], "probes": [...]}
+```
+
+Operations and probes are plain tuples (the notation is at the top of
+`harness/ops.py` and `harness/probes.py`), so a failure is a script: it is
+shrunk automatically, and the last line can be saved in `corpus/` as it is.
+
+To see everything a change broke instead of the first failure:
+
+```bash
+python -m parity.explore --episodes 500 --seed anything
+```
+
+## Volume
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PARITY_SCALE` | `1` | Multiplies the number of fuzz episodes and Hypothesis examples. From `2` the exhaustive tests cover every model instead of one per storage variant. |
+| `PARITY_SEED` | `0` | Base seed. The default is fixed so that CI is reproducible; any other value explores different sequences (and lets Hypothesis choose its own). |
+
+At scale 1 the suite runs about 480 random episodes of up to 40 operations,
+about 800 Hypothesis examples and about 1,700 exhaustively enumerated states,
+and asks well over a million questions of each library. The scheduled soak
+(`.github/workflows/parity-soak.yml`) runs at a higher scale with a new seed
+every night.
+
+## When the two are meant to differ
+
+`harness/divergences.py` is the complete list, mirrored in the README under
+"Differences from django-guardian". Each entry is handled in one of three
+ways so that the fuzzers can keep going past it:
+
+- **emulated** - the guardian side is given the intended meaning (a bulk
+  grant spelled out one object at a time);
+- **steered around** - the generators' call is not made (a `Permission` of
+  another model in a bulk grant);
+- **checked against the reference** - where django-guardian fails outright
+  (`DataError` on PostgreSQL for UUID keys, `TypeError` for mixed storage),
+  Walls is compared with `harness/reference.py`: the rule written out a third
+  time in plain Python over the stored grants. The reference has to agree
+  with django-guardian every time guardian does answer, which is what
+  entitles it to stand in when guardian does not.
+
+A new divergence needs an entry there, a line in the README and a test in
+`tests/test_divergences.py`; `test_the_catalogue_is_documented` keeps the
+first two in step.
+
+## Why not twin models
+
+Comparing `GuardianCase` with `WallsCase` would mean mapping one set of
+objects and codenames onto another, and every mapping is a place for a
+difference to hide. Here both libraries answer about the very same rows.
+django-guardian's stock generic models share their class names with Walls',
+so guardian is pointed (through its own `GUARDIAN_USER_OBJ_PERMS_MODEL`
+setting) at subclasses of its abstract generic models under other names; see
+`settings.py`. `tests/test_harness.py` checks that neither library can see
+the other's grants.

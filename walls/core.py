@@ -196,13 +196,18 @@ class ObjectPermissionChecker:
     def _prefetch_sources(
         self, model: Any, ctype: Any, pks: list[str]
     ) -> Iterable[QuerySet]:
+        # Only permissions of the model itself, as ``get_perms`` reports
+        # without a prefetch: a stored grant of another model's permission
+        # is not a permission on the object.
+        own = {"permission__content_type_id": ctype.pk}
+
         def rows(perm_model: Any, **who: Any) -> QuerySet:
             if perm_model.objects.is_generic():
                 scoped = perm_model.objects.filter(
-                    content_type=ctype, object_pk__in=pks, **who
+                    content_type=ctype, object_pk__in=pks, **own, **who
                 )
                 return scoped.values_list("object_pk", "permission__codename")
-            scoped = perm_model.objects.filter(content_object_id__in=pks, **who)
+            scoped = perm_model.objects.filter(content_object_id__in=pks, **own, **who)
             return scoped.values_list("content_object_id", "permission__codename")
 
         group_model = get_group_obj_perms_model(model)
@@ -257,11 +262,13 @@ class ObjectPermissionChecker:
         return shared["perms"]
 
     def _auto_prefetch_sources(self, model: Any, ctype: Any) -> Iterable[QuerySet]:
+        own = {"permission__content_type_id": ctype.pk}  # see _prefetch_sources
+
         def rows(perm_model: Any, **who: Any) -> QuerySet:
             if perm_model.objects.is_generic():
-                scoped = perm_model.objects.filter(content_type=ctype, **who)
+                scoped = perm_model.objects.filter(content_type=ctype, **own, **who)
                 return scoped.values_list("object_pk", "permission__codename")
-            return perm_model.objects.filter(**who).values_list(
+            return perm_model.objects.filter(**own, **who).values_list(
                 "content_object_id", "permission__codename"
             )
 

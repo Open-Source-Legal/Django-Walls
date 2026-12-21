@@ -164,6 +164,21 @@ CATALOGUE: tuple[Divergence, ...] = (
         handling="pinned; the API never stores such keys, so the fuzzers never meet one",
     ),
     Divergence(
+        slug="foreign-permission-never-counts",
+        summary="A grant of another model's permission never counts",
+        guardian=(
+            "Such a row (its own bulk calls can store one) is ignored by "
+            "has_perm, get_perms and get_objects_for_user, but a prefetched "
+            "checker and AUTO_PREFETCH read it: the foreign codename is "
+            "reported, and has_perm passes for it."
+        ),
+        walls=(
+            "Ignored on every path. Walls cannot store such a row itself; a "
+            "database that came from django-guardian may contain some."
+        ),
+        handling="pinned; the generators are steered away from storing such rows",
+    ),
+    Divergence(
         slug="orphan-cleanup-unparsable-keys",
         summary="Orphan cleanup survives keys it cannot parse",
         guardian=(

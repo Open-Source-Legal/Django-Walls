@@ -40,6 +40,17 @@ Issues = "https://github.com/Open-Source-Legal/Django-Walls/issues"
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-django>=4.8"]
 postgres = ["psycopg2-binary>=2.9"]
+# The guardian-parity suite in parity/ (not part of the wheel). guardian is
+# pinned to the release line whose behaviour the suite documents: a new line
+# may fix what parity/harness/divergences.py lists, and should be met on
+# purpose.
+parity = [
+    "pytest>=8",
+    "pytest-django>=4.8",
+    "pytest-xdist>=3.5",
+    "hypothesis>=6.100",
+    "django-guardian~=3.5.3",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "walls.__version__" }
