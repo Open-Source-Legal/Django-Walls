@@ -126,7 +126,7 @@ def _question(
         klass = ("model", owners.pop())
     if klass[0] not in ("model", "manager", "qs"):
         return None
-    if klass[0] == "qs" and klass[2] in ("sliced", "values"):
+    if klass[0] == "qs" and klass[2] == "sliced":
         return None
     key = klass[1]
     info = MODELS[key]
