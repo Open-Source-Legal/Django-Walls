@@ -32,6 +32,7 @@ from typing import Any
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.db import transaction
+from django.db.models import QuerySet
 
 from parity.harness import divergences
 from parity.harness.sides import GUARDIAN, SIDES, WALLS, Side
@@ -313,12 +314,20 @@ def _apply_on(side: Side, world: World, op: Op) -> Outcome:
         _, method, kind, perm, ident, target, ignore_conflicts = op
         info = target_info(target)
         assert info is not None
-        manager = side.perm_model(kind, info.model).objects
         args = (
             perm_arg(world, perm),
             ident_arg(world, ident, write=True),
             target_arg(world, target, write=True),
         )
+        # The manager a caller would reach for: the one the library names
+        # for the object in hand (a proxy may have a content type, and so a
+        # table, of its own).
+        anchor = args[2]
+        if isinstance(anchor, QuerySet):
+            anchor = anchor.model
+        elif isinstance(anchor, list):
+            anchor = anchor[0] if anchor else info.model
+        manager = side.perm_model(kind, anchor).objects
         kwargs = {}
         if method in ("bulk_assign_perm", "assign_perm_to_many"):
             kwargs["ignore_conflicts"] = ignore_conflicts

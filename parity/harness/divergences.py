@@ -275,11 +275,24 @@ def _parts(op: tuple) -> tuple[str, tuple, tuple, tuple] | None:
 
 
 def _foreign_permission(perm: tuple, target: tuple) -> bool:
-    """A ``Permission`` instance that belongs to another content type."""
+    """A ``Permission`` instance that belongs to another content type.
+
+    Which content type an object has is up to ``GET_CONTENT_TYPE``: by
+    default a proxy shares its concrete model's, and the proxy's own
+    permissions are foreign to it; a custom function can turn that around.
+    """
+    from django.contrib.contenttypes.models import ContentType
+
+    from parity.harness.world import APP
+    from parity.parityapp.models import ClosedCase
+    from walls.ctypes import get_content_type
+
     info = _target_info(target)
     if perm[0] != "p" or info is None:
         return False
-    return perm[1] != info.model._meta.model_name
+    model = ClosedCase if target[0] == "proxy" else info.model
+    owner = ContentType.objects.get_by_natural_key(APP, perm[1])
+    return owner != get_content_type(model)
 
 
 def _unsaved(target: tuple) -> bool:

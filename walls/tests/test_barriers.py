@@ -504,6 +504,36 @@ class CheckerAndReportingTests(WallsCase):
         # The plain queryset only drops users who are walled off completely.
         self.assertIn(self.associate, get_users_with_perms(self.acme))
 
+    def test_a_wall_in_nobodys_way_does_not_change_who_is_listed(self):
+        # An inactive user holds a grant but effectively nothing: listed with
+        # no permissions, with or without walls around the object.
+        dormant = make_user("dormant", is_active=False)
+        assign_perm("view_matter", dormant, self.acme)
+        before = get_users_with_perms(self.acme, attach_perms=True)
+        self.assertEqual(before[dormant], [])
+
+        barriers.screen("About somebody else", [make_user("stranger")], [self.acme])
+        self.assertEqual(get_users_with_perms(self.acme, attach_perms=True), before)
+        self.assertEqual(
+            set(get_users_with_perms(self.acme)), set(before), "queryset form"
+        )
+
+    def test_somebody_walled_off_is_left_out_whatever_they_hold(self):
+        dormant = make_user("dormant", is_active=False)
+        assign_perm("view_matter", dormant, self.acme)
+        barriers.screen("Screen", [dormant, self.associate], [self.acme])
+        attached = get_users_with_perms(self.acme, attach_perms=True)
+        self.assertEqual(set(attached), {self.partner, self.outsider})
+        # A wall that takes away every permission somebody holds, one by one.
+        barriers.screen(
+            "No access by any name",
+            [self.partner],
+            [self.acme],
+            permissions=["walls_testapp.view_matter", "walls_testapp.change_matter"],
+        )
+        attached = get_users_with_perms(self.acme, attach_perms=True)
+        self.assertEqual(set(attached), {self.outsider})
+
     def test_explain(self):
         assign_perm("review_matter", self.team, self.acme)
         granted = barriers.explain(

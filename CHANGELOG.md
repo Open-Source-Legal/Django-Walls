@@ -41,6 +41,10 @@ Fixed:
   the integer range.
 - With a user model keyed by a UUID, deleting a user who was a party to a
   wall raised `TypeError`: the audit event could not be stored.
+- `get_users_with_perms(obj, attach_perms=True)` left out every holder whose
+  effective permissions are empty (an inactive user, say) as soon as *any*
+  wall protected the object, even one that concerns nobody on the list. Only
+  somebody a wall actually keeps away is left out now.
 
 ## 0.1.0 (2026-12-21)
 

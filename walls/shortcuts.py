@@ -342,9 +342,14 @@ def get_users_with_perms(
         else:
             perms = direct[user.pk] | via_group[user.pk]
         if ring:
-            perms = ring.filter_codenames(user, memberships[user.pk], perms)
-            if not perms:
+            # Left out: somebody a wall keeps away altogether, or whose every
+            # permission a wall takes away. Somebody who simply holds nothing
+            # (an inactive user, say) is listed as without walls.
+            groups = memberships[user.pk]
+            kept = ring.filter_codenames(user, groups, perms)
+            if ring.blocks(user, groups) or (perms and not kept):
                 continue
+            perms = kept
         result[user] = sorted(perms)
     return result
 
