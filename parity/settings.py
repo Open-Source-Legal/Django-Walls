@@ -65,6 +65,7 @@ WALLS_USER_OBJ_PERMS_MODEL = "walls.UserObjectPermission"
 WALLS_GROUP_OBJ_PERMS_MODEL = "walls.GroupObjectPermission"
 MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]

@@ -17,6 +17,9 @@ on:
         description: Base seed (empty for a new one)
         default: ""
 
+permissions:
+  contents: read
+
 jobs:
   soak:
     name: soak / ${{ matrix.database }}
