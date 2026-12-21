@@ -113,12 +113,6 @@ UUID_KEYS = (
 )
 
 
-def _uuid_key(key: str, index: int) -> uuid.UUID:
-    if index < len(UUID_KEYS):
-        return UUID_KEYS[index]
-    return uuid.uuid5(_UUID_SPACE, f"{key}-{index}")
-
-
 @dataclass(frozen=True)
 class WorldSpec:
     """Size and shape of a world. Small on purpose: collisions find bugs."""
@@ -127,6 +121,9 @@ class WorldSpec:
     users: int = 3  # besides the anonymous user row, which is always user 0
     groups: int = 2
     objects: int = 3
+    #: Where in the lists of awkward text / 64-bit / UUID keys this world
+    #: starts, so that different worlds use different keys.
+    key_offset: int = 0
 
     def infos(self) -> list[ModelInfo]:
         return [MODELS[key] for key in self.models]
@@ -141,6 +138,10 @@ class World:
     _codenames: dict[int, str] = field(default_factory=dict)
     #: Checkers that live across operations, per library (see probes).
     checkers: dict[tuple[str, Any], Any] = field(default_factory=dict)
+    #: Bumped by every operation; instances handed out for reading are kept
+    #: for as long as nothing has changed.
+    generation: int = 0
+    _readers: dict[tuple[str, int], Any] = field(default_factory=dict)
 
     # ---------------------------------------------------------------- build
     @classmethod
@@ -160,10 +161,10 @@ class World:
             group = Group.objects.create(name=f"parity-group-{index}")
             world.groups.append({"pk": group.pk, "name": group.name, "alive": True})
         for info in spec.infos():
-            world.objects[info.key] = [
-                {"pk": world._create(info, index).pk, "alive": True}
-                for index in range(spec.objects)
-            ]
+            world.objects[info.key] = []
+            for index in range(spec.objects):
+                created = world._create(info, index)
+                world.objects[info.key].append({"pk": created.pk, "alive": True})
         return world
 
     @staticmethod
@@ -178,39 +179,39 @@ class World:
 
     def _create(self, info: ModelInfo, index: int, pk: Any = None) -> Any:
         model = info.model
+        if pk is None and info.pk_kind != "auto":
+            pk = self._fresh_key(info, index)
+        if info.pk_kind == "auto":
+            if pk is not None:
+                return model.objects.create(pk=pk, name=f"{info.key}-{index}")
+            return model.objects.create(name=f"{info.key}-{index}")
+        return model.objects.create(pk=pk)
+
+    def _fresh_key(self, info: ModelInfo, index: int) -> Any:
+        """The key of a new object: from the lists of awkward keys, and now
+        and then a copy of another model's integer key, so that one
+        ``object_pk`` string names objects of two content types."""
+        position = self.spec.key_offset + index
+        taken = {row["pk"] for row in self.objects.get(info.key, [])}
+        neighbours = [
+            row["pk"]
+            for key, rows in self.objects.items()
+            if MODELS[key].pk_kind == "auto"
+            for row in rows
+        ]
         if info.pk_kind == "uuid":
-            return model.objects.create(pk=pk or _uuid_key(info.key, index))
+            if position < len(UUID_KEYS):
+                return UUID_KEYS[position]
+            return uuid.uuid5(_UUID_SPACE, f"{info.key}-{position}")
         if info.pk_kind == "text":
-            return model.objects.create(pk=self._text_key(index) if pk is None else pk)
-        if info.pk_kind == "bigint":
-            return model.objects.create(
-                pk=self._bigint_key(index) if pk is None else pk
-            )
-        if pk is not None:
-            return model.objects.create(pk=pk, name=f"{info.key}-{index}")
-        return model.objects.create(name=f"{info.key}-{index}")
-
-    def _integer_neighbours(self) -> list[int]:
-        """Integer keys of objects already made, for cross-model collisions."""
-        keys = []
-        for key, rows in self.objects.items():
-            if MODELS[key].pk_kind == "auto":
-                keys.extend(row["pk"] for row in rows)
-        return keys
-
-    def _text_key(self, index: int) -> str:
-        # The first text key copies a neighbour's integer key, so one
-        # ``object_pk`` string names objects of two content types.
-        neighbours = self._integer_neighbours()
+            wanted: Any = TEXT_KEYS[position % len(TEXT_KEYS)]
+            if index == 0 and neighbours:
+                wanted = str(neighbours[0])
+            return wanted if wanted not in taken else f"key-{position}"
+        wanted = BIGINT_KEYS[position % len(BIGINT_KEYS)]
         if index == 0 and neighbours:
-            return str(neighbours[0])
-        return TEXT_KEYS[index % len(TEXT_KEYS)]
-
-    def _bigint_key(self, index: int) -> int:
-        neighbours = self._integer_neighbours()
-        if index == 0 and neighbours and neighbours[0] not in BIGINT_KEYS:
-            return neighbours[0]
-        return BIGINT_KEYS[index % len(BIGINT_KEYS)]
+            wanted = neighbours[0]
+        return wanted if wanted not in taken else 1_000_000 + position
 
     # ------------------------------------------------------------- liveness
     def user_alive(self, index: int) -> bool:
@@ -236,6 +237,24 @@ class World:
         user._state.adding = False
         user._state.db = "default"
         return user
+
+    def reader(self, side: str, index: int) -> Any:
+        """User ``index`` as one library sees it between two operations.
+
+        Django keeps a user's model-level permissions on the instance, as a
+        request does. Reusing the instance until the next operation is what
+        a view would do, and saves two queries on every question. Each
+        library gets an instance of its own.
+        """
+        slot = (side, index % len(self.users))
+        if slot not in self._readers:
+            self._readers[slot] = self.user(index)
+        return self._readers[slot]
+
+    def touch(self) -> None:
+        """Something changed: every instance handed out for reading is stale."""
+        self.generation += 1
+        self._readers.clear()
 
     def group(self, index: int) -> Any:
         record = self.groups[index % len(self.groups)]

@@ -243,6 +243,7 @@ def apply(world: World, op: Op) -> tuple[Outcome, Outcome] | None:
     (see :mod:`parity.harness.divergences`).
     """
     name = op[0]
+    world.touch()
     if name in SHARED_OPS:
         _apply_shared(world, op)
         return None
@@ -252,6 +253,8 @@ def apply(world: World, op: Op) -> tuple[Outcome, Outcome] | None:
         return tuple(_apply_on(side, world, op) for side in SIDES)  # type: ignore[return-value]
     except Skip:
         return None
+    finally:
+        world.touch()
 
 
 def _apply_shared(world: World, op: Op) -> None:
@@ -444,7 +447,12 @@ def _multi_through_guardian(
         for perm in perms
     ]
     if method == "assign_perms":
-        return [manager.assign_perm(perm, who, obj) for perm in stripped]
+        # One row per permission, however often or however it was named.
+        rows = {}
+        for perm in stripped:
+            row = manager.assign_perm(perm, who, obj)
+            rows[row.permission_id] = row
+        return list(rows.values())
     if method == "remove_perms":
         return (sum(manager.remove_perm(perm, who, obj)[0] for perm in stripped), {})
     # set_perms: exactly these, anything else revoked.

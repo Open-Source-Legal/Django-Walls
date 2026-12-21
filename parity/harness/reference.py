@@ -1,0 +1,214 @@
+"""A third opinion on ``get_objects_for_user`` and ``get_objects_for_group``.
+
+django-guardian cannot always answer: on PostgreSQL it fails with
+``DataError`` for a UUID-keyed model once the same generic table holds another
+model's keys, and for a model with one direct and one generic table it fails
+with ``TypeError``. Skipping those questions would leave Walls unchecked
+exactly where its SQL differs most.
+
+So the rule both libraries implement is written down here a third time, in a
+dozen lines of Python over the grants django-guardian has *stored* (which the
+suite separately requires to equal Walls'). The reference is not trusted on
+its own word either: every time django-guardian does answer, the reference
+must give the same answer, so a mistake in it shows up at once.
+
+The reference answers ``None`` for questions it does not model (permissions
+of another app or model, sliced querysets, a missing anonymous user) and
+those are compared between the libraries only.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
+
+from parity.harness.sides import GUARDIAN
+from parity.harness.world import APP, MODELS, World
+
+USE_GROUPS, ANY_PERM, WITH_SUPERUSER, GLOBAL_PERMS = range(4)
+
+
+@dataclass
+class Snapshot:
+    """Who holds what, read once per state of the world."""
+
+    #: (kind, principal id, model key) -> {object key: {codenames}}
+    grants: dict[tuple[str, Any, str], dict[str, set[str]]] = field(
+        default_factory=lambda: defaultdict(lambda: defaultdict(set))
+    )
+    #: user id -> group ids
+    memberships: dict[Any, set[Any]] = field(default_factory=lambda: defaultdict(set))
+    #: ("user" | "group", id) -> {(app label, model name, codename)}
+    model_level: dict[tuple[str, Any], set[tuple[str, str, str]]] = field(
+        default_factory=lambda: defaultdict(set)
+    )
+
+
+def snapshot(world: World) -> Snapshot:
+    cached = getattr(world, "_reference_snapshot", None)
+    if cached is not None and cached[0] == world.generation:
+        return cached[1]
+    snap = Snapshot()
+    permissions = {
+        pk: (label, model, code)
+        for pk, label, model, code in Permission.objects.values_list(
+            "pk", "content_type__app_label", "content_type__model", "codename"
+        )
+    }
+    key_of_ctype = {
+        ContentType.objects.get_for_model(info.model, for_concrete_model=True).pk: key
+        for key, info in MODELS.items()
+    }
+    for kind in ("user", "group"):
+        generic = GUARDIAN.perm_model(kind, None)
+        for ctype_id, who, perm_id, object_pk in generic.objects.values_list(
+            "content_type_id", f"{kind}_id", "permission_id", "object_pk"
+        ):
+            key = key_of_ctype.get(ctype_id)
+            _, model_name, code = permissions[perm_id]
+            # Only a permission of the object's own model counts.
+            if key is not None and MODELS[key].model._meta.model_name == model_name:
+                snap.grants[(kind, who, key)][object_pk].add(code)
+        for key, info in MODELS.items():
+            model = GUARDIAN.perm_model(kind, info.model)
+            if model is generic:
+                continue
+            for who, perm_id, target in model.objects.values_list(
+                f"{kind}_id", "permission_id", "content_object_id"
+            ):
+                _, model_name, code = permissions[perm_id]
+                if info.model._meta.model_name == model_name:
+                    snap.grants[(kind, who, key)][str(target)].add(code)
+    User = get_user_model()
+    for user_id, group_id in User.groups.through.objects.values_list("user_id", "group_id"):
+        snap.memberships[user_id].add(group_id)
+    for user_id, perm_id in User.user_permissions.through.objects.values_list(
+        "user_id", "permission_id"
+    ):
+        snap.model_level[("user", user_id)].add(permissions[perm_id])
+    for group_id, perm_id in Group.permissions.through.objects.values_list(
+        "group_id", "permission_id"
+    ):
+        snap.model_level[("group", group_id)].add(permissions[perm_id])
+    world._reference_snapshot = (world.generation, snap)  # type: ignore[attr-defined]
+    return snap
+
+
+def _question(world: World, perms: tuple, klass: tuple) -> tuple[str, set[str], list] | None:
+    """``(model key, codenames, candidate keys)`` or ``None`` if not modelled."""
+    from parity.harness.probes import _klass
+
+    if klass[0] not in ("model", "manager", "qs"):
+        return None
+    if klass[0] == "qs" and klass[2] in ("sliced", "values"):
+        return None
+    key = klass[1]
+    info = MODELS[key]
+    names = [perms[1]] if perms[0] == "one" else list(perms[1])
+    codenames = set()
+    for name in names:
+        label, _, code = name.rpartition(".")
+        if (label and label != APP) or code not in info.codenames:
+            return None
+        if label and code == "share":
+            return None  # two models have it: the label alone does not say which
+        codenames.add(code)
+    if klass[0] == "qs":
+        within = _klass(world, klass).values("pk")
+        rows = info.model.objects.filter(pk__in=within)
+    else:
+        rows = info.model.objects.all()
+    return key, codenames, [str(pk) for pk in rows.values_list("pk", flat=True)]
+
+
+def _decide(codenames: set[str], any_perm: bool, held: set[str]) -> bool:
+    if not codenames:
+        return bool(held)  # perms=[]: any grant at all
+    if any_perm:
+        return bool(held & codenames)
+    return codenames <= held
+
+
+def objects_for_user(world: World, probe: tuple) -> set[str] | None:
+    """Keys ``get_objects_for_user`` must return for a ``gofu`` probe."""
+    _, user_ref, perms, klass, flags, _post = probe
+    question = _question(world, perms, klass)
+    if question is None:
+        return None
+    key, codenames, candidates = question
+    index = 0 if user_ref[0] == "anon" else user_ref[1]
+    record = world.users[index % len(world.users)]
+    if user_ref[0] == "anon" and not record["alive"]:
+        return None  # no anonymous user row: both libraries raise
+    if flags[WITH_SUPERUSER] and record["is_superuser"] and user_ref[0] != "anon":
+        return set(candidates)
+    snap = snapshot(world)
+    groups = snap.memberships.get(record["pk"], set())
+
+    if flags[GLOBAL_PERMS] and flags[WITH_SUPERUSER]:
+        # ModelBackend: an inactive user holds nothing, an active superuser
+        # everything; a codename is matched within the app, not the model.
+        if not record["is_active"]:
+            held_globally: set[str] = set()
+        elif record["is_superuser"]:
+            held_globally = set(codenames)
+        else:
+            owned = set(snap.model_level.get(("user", record["pk"]), ()))
+            for group in groups:
+                owned |= snap.model_level.get(("group", group), set())
+            held_globally = {code for code in codenames if any(p[0] == APP and p[2] == code for p in owned)}
+        remaining = codenames - held_globally
+        if held_globally and (not remaining or flags[ANY_PERM]):
+            return set(candidates)
+        codenames = remaining
+
+    direct = snap.grants.get(("user", record["pk"], key), {})
+    result = set()
+    for candidate in candidates:
+        held = set(direct.get(candidate, ()))
+        if flags[USE_GROUPS]:
+            for group in groups:
+                held |= snap.grants.get(("group", group, key), {}).get(candidate, set())
+        if _decide(codenames, flags[ANY_PERM], held):
+            result.add(candidate)
+    return result
+
+
+def objects_for_group(world: World, probe: tuple) -> set[str] | None:
+    """Keys ``get_objects_for_group`` must return for a ``gofg`` probe."""
+    _, group_index, perms, klass, any_perm, accept_global_perms, _post = probe
+    if not world.groups:
+        return None
+    question = _question(world, perms, klass)
+    if question is None:
+        return None
+    key, codenames, candidates = question
+    record = world.groups[group_index % len(world.groups)]
+    snap = snapshot(world)
+    if accept_global_perms:
+        model_name = MODELS[key].model._meta.model_name
+        owned = snap.model_level.get(("group", record["pk"]), set())
+        held_globally = {code for code in codenames if (APP, model_name, code) in owned}
+        remaining = codenames - held_globally
+        if held_globally and (not remaining or any_perm):
+            return set(candidates)
+        codenames = remaining
+    grants = snap.grants.get(("group", record["pk"], key), {})
+    return {
+        candidate
+        for candidate in candidates
+        if _decide(codenames, any_perm, set(grants.get(candidate, ())))
+    }
+
+
+def expected(world: World, probe: tuple) -> set[str] | None:
+    if probe[0] == "gofu":
+        return objects_for_user(world, probe)
+    if probe[0] == "gofg":
+        return objects_for_group(world, probe)
+    return None

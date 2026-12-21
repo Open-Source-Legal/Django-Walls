@@ -29,9 +29,10 @@ from typing import Any
 
 from django.contrib.auth.models import AnonymousUser, Permission
 from django.db import transaction
+from django.db.models import Manager
 from django.template import Context, engines
 
-from parity.harness import divergences
+from parity.harness import divergences, reference
 from parity.harness.ops import Skip, exception_name, ident_arg, target_arg, target_info
 from parity.harness.sides import GUARDIAN, SIDES, WALLS, Side
 from parity.harness.world import APP, MODEL_KEYS, MODELS, ModelInfo, World, WorldSpec
@@ -110,14 +111,18 @@ def _perms_arg(ref: tuple) -> Any:
     return ref[1] if ref[0] == "one" else list(ref[1])
 
 
-def _user_for_read(world: World, ref: tuple) -> Any:
+def _user_for_read(world: World, ref: tuple, side: Side) -> Any:
     if ref[0] == "anon":
         return AnonymousUser()
-    return world.user(ref[1])
+    return world.reader(side.name, ref[1])
 
 
 def _queryset_answer(queryset: Any, post: str, ordered: bool) -> Any:
     """Evaluate a returned queryset the way calling code might."""
+    if isinstance(queryset, Manager):
+        # django-guardian hands a manager back untouched on its early-return
+        # paths (``manager-klass-returns-queryset``).
+        queryset = queryset.all()
     if post == "count":
         return ("count", queryset.count())
     if post == "exists":
@@ -263,14 +268,14 @@ def _ask_backend(side: Side, world: World, probe: Probe) -> Any:
     answers: dict[str, Any] = {}
     for name in names:
         answers[f"has_perm[{name}]"] = _attempt(
-            lambda: backend.has_perm(_user_for_read(world, user_ref), name, obj())
+            lambda: backend.has_perm(_user_for_read(world, user_ref, side), name, obj())
         )
     answers["get_all_permissions"] = _attempt(
-        lambda: _names(backend.get_all_permissions(_user_for_read(world, user_ref), obj()))
+        lambda: _names(backend.get_all_permissions(_user_for_read(world, user_ref, side), obj()))
     )
     answers["get_group_permissions"] = _attempt(
         lambda: _names(
-            backend.get_group_permissions(_user_for_read(world, user_ref), obj())
+            backend.get_group_permissions(_user_for_read(world, user_ref, side), obj())
         )
     )
     return answers
@@ -284,7 +289,7 @@ def _ask_django(side: Side, world: World, probe: Probe) -> Any:
     names = _few_names(info, probe)
     answers: dict[str, Any] = {}
     with side.installed():
-        user = _user_for_read(world, user_ref)
+        user = _user_for_read(world, user_ref, side)
         obj = target_arg(world, target)
         for name in names:
             answers[f"has_perm[{name}]"] = _attempt(lambda: user.has_perm(name, obj))
@@ -305,7 +310,7 @@ def _ask_gofu(side: Side, world: World, probe: Probe) -> Any:
 
     def run() -> Any:
         queryset = side.shortcuts.get_objects_for_user(
-            _user_for_read(world, user_ref),
+            _user_for_read(world, user_ref, side),
             _perms_arg(perms),
             klass=_klass(world, klass),
             use_groups=flags[USE_GROUPS],
@@ -476,35 +481,37 @@ def compare(world: World, probe: Probe) -> Disagreement | None:
         ours = ask(WALLS, world, probe)
     except Skip:
         return None
+    if probe[0] in ("gofu", "gofg"):
+        return _compare_lists(world, probe, theirs, ours)
     if theirs == ours:
         return None
-    if divergences.mixed_storage_several_perms(world, probe, theirs):
-        return _against_single_permissions(world, probe)
     if divergences.anonymous_row_missing_no_object(world, probe, theirs, ours):
         return None
     return Disagreement(probe, theirs, ours)
 
 
-def _against_single_permissions(world: World, probe: Probe) -> Disagreement | None:
-    """Check Walls where guardian cannot answer (``mixed-storage-several-perms``).
+def _compare_lists(world: World, probe: Probe, theirs: Any, ours: Any) -> Disagreement | None:
+    """``get_objects_for_user`` / ``_for_group``: two libraries and a reference.
 
-    Holding all of several permissions on an object is holding each of them,
-    so the answer must be the intersection of django-guardian's answers for
-    the permissions one at a time - a question it can answer.
+    Where both libraries answer, they must agree, and the reference (see
+    :mod:`parity.harness.reference`) must agree with them - that is what
+    entitles it to stand in for django-guardian where guardian fails in one
+    of the documented ways.
     """
-    _, user_ref, perms, klass, flags, _post = probe
-    names = sorted(set(perms[1]))
-    expected: set[str] | None = None
-    for name in names:
-        single = ask(GUARDIAN, world, ("gofu", user_ref, ("one", name), klass, flags, "values"))
-        if single[0] != "values":
-            return Disagreement(probe, ("oracle failed", name, single), None)
-        expected = set(single[1]) if expected is None else expected & set(single[1])
-    ours = ask(WALLS, world, ("gofu", user_ref, perms, klass, flags, "values"))
-    wanted = ("values", sorted(expected or ()))
-    if ours == wanted:
+    wanted = reference.expected(world, probe)
+    if theirs == ours:
+        if wanted is not None and theirs[0] in ("keys", "values", "ordered"):
+            if sorted(theirs[1]) != sorted(wanted):
+                return Disagreement(probe, theirs, ("the reference says", sorted(wanted)))
         return None
-    return Disagreement(probe, ("intersection of single permissions", wanted), ours)
+    if not divergences.guardian_cannot_answer(world, probe, theirs):
+        return Disagreement(probe, theirs, ours)
+    if wanted is None:
+        return Disagreement(probe, ("guardian failed and the reference has no answer", theirs), ours)
+    plain = ask(WALLS, world, (*probe[:-1], "values"))
+    if plain == ("values", sorted(wanted)):
+        return None
+    return Disagreement(probe, ("the reference says", sorted(wanted)), plain)
 
 
 def compare_all(world: World, probes: Iterable[Probe]) -> list[Disagreement]:

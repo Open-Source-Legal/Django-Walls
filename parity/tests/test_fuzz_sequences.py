@@ -24,6 +24,7 @@ def draw_spec(chooser: RandomChooser) -> WorldSpec:
         users=chooser.integer(1, 3),
         groups=chooser.integer(0, 3),
         objects=chooser.integer(1, 4),
+        key_offset=chooser.integer(0, 16),
     )
 
 

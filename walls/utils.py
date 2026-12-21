@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from collections import defaultdict
+from math import ceil
 from typing import Any
 
 from django.apps import apps as django_apps
@@ -332,9 +333,13 @@ def _orphan_pks(rows: list[tuple[Any, int, str]]) -> list[Any]:
         wanted: dict[str, Any] = {}
         for _, object_pk in entries:
             try:
-                wanted[object_pk] = pk_field.to_python(object_pk)
+                value = pk_field.to_python(object_pk)
+                # Also rejects what the column cannot hold (an integer that
+                # is out of range), which the query below would choke on.
+                pk_field.run_validators(value)
             except Exception:  # an unparsable key can never match a row
                 continue
+            wanted[object_pk] = value
         existing = {
             str(pk)
             for pk in model._base_manager.filter(
@@ -396,17 +401,22 @@ def clean_orphan_obj_perms(
     checked with one query per content type and batch, not one per row.
 
     Parameters:
-        batch_size: rows scanned per batch (default 1000).
+        batch_size: rows scanned per batch. Without it everything is scanned
+            in one run and ``max_batches`` / ``skip_batches`` do not apply.
         max_batches: stop after this many batches.
         max_duration_secs: stop once this much time has passed.
-        skip_batches: batches to skip first, counted over the user table and
-            then the group table. A run that stops early logs the value to
-            pass here to resume.
+        skip_batches: batches to skip first. Batches are counted per table,
+            the user table first; a short last batch counts as one. A run
+            that stops early logs the value to pass here to resume.
 
     Returns:
         The number of rows removed.
     """
     size = batch_size or _ORPHAN_SCAN_BATCH
+    if batch_size is None:
+        # As in django-guardian, a run without a batch size is one pass over
+        # everything: there are no batches to skip or to count.
+        max_batches, skip_batches = None, 0
     budget: dict[str, Any] = {
         "batches": max_batches,
         "deadline": (
@@ -417,18 +427,26 @@ def clean_orphan_obj_perms(
     user_model = get_user_obj_perms_model()
     group_model = get_group_obj_perms_model()
 
-    skip_rows = skip_batches * size
+    # Batches are counted per table, user table first, the way
+    # django-guardian counts them: a short last batch of the user table is a
+    # whole batch, and the group table starts a new one.
     user_total = user_model.objects.count()
-    user_skip = min(skip_rows, user_total)
-    group_skip = max(0, skip_rows - user_total)
+    user_batches = ceil(user_total / size)
+    user_skip = min(skip_batches * size, user_total)
+    group_skip = max(0, skip_batches - user_batches) * size
 
     deleted, scanned, user_done = _clean_orphans_in(user_model, size, user_skip, budget)
-    kept = user_skip + scanned - deleted  # rows that still precede the cursor
+    # Rows that still precede the cursor, in batches. Rounding down may
+    # rescan a few rows on resume but never skips any.
+    resume = (user_skip + scanned - deleted) // size
     if user_done:
         group_deleted, group_scanned, _ = _clean_orphans_in(
             group_model, size, group_skip, budget
         )
-        kept = (user_total - deleted) + group_skip + group_scanned - group_deleted
+        resume = (
+            ceil((user_total - deleted) / size)
+            + (group_skip + group_scanned - group_deleted) // size
+        )
         deleted += group_deleted
 
     logger.info(
@@ -437,8 +455,7 @@ def clean_orphan_obj_perms(
         budget["processed"],
     )
     if batch_size:
-        # Rounding down may rescan a few rows on resume but never skips any.
-        hint = f"clean_orphan_obj_perms(batch_size={size}, skip_batches={kept // size}"
+        hint = f"clean_orphan_obj_perms(batch_size={size}, skip_batches={resume}"
         if max_batches is not None:
             hint += f", max_batches={max_batches}"
         if max_duration_secs is not None:

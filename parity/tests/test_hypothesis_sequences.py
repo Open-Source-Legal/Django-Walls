@@ -31,6 +31,7 @@ def _spec(chooser: HypothesisChooser, models: tuple[str, ...] | None = None) -> 
         users=chooser.integer(1, 2),
         groups=chooser.integer(0, 2),
         objects=chooser.integer(1, 3),
+        key_offset=chooser.integer(0, 16),
     )
 
 

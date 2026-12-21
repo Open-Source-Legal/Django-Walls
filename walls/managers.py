@@ -188,13 +188,13 @@ class BaseObjectPermissionManager(models.Manager):
         if not perms:
             return []
         target = self._object_kwargs(ctype, obj)
+        # One row per permission: a single statement may not name the same
+        # row twice (PostgreSQL refuses), however the permission is spelled.
+        by_id = {self._permission_id(perm, ctype): perm for perm in perms}
+        perms = list(by_id.values())
         rows = [
-            self.model(
-                permission_id=self._permission_id(perm, ctype),
-                **{principal: user_or_group},
-                **target,
-            )
-            for perm in perms
+            self.model(permission_id=pk, **{principal: user_or_group}, **target)
+            for pk in by_id
         ]
         if self._can_upsert():
             self._upsert(rows)

@@ -114,8 +114,25 @@ def enforced_for(user: Any) -> bool:
     return True
 
 
-_INTEGER_KEY = r"^-?[0-9]{1,18}$"
-_UUID_KEY = r"^[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}$"
+# One rule for every key type and every API: a stored key stands for an
+# object only if it is that object's key written out in full, ``str(obj.pk)``.
+# That is what ``has_perm`` goes by (in django-guardian too), so listing can
+# never be more generous than checking: "01", "+1" and "-0" are not the keys
+# of objects 1 and 0, and an upper-case UUID is not the key of anything.
+_INTEGER_KEY = r"^(0|-?[1-9][0-9]{0,17})"  # up to 18 digits always fit in 64 bits
+_INTEGER_KEY_19 = r"^[1-9][0-9]{18}"  # 19 digits fit up to the maximum...
+_NEGATIVE_KEY_19 = r"^-[1-9][0-9]{18}"  # ...and down to the minimum
+_BIGINT_MAX, _BIGINT_MIN = str(2**63 - 1), str(-(2**63))
+_UUID_KEY = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def _end_of_text(connection: Any) -> str:
+    """The regular-expression anchor for the very end of a value.
+
+    ``$`` also matches before a trailing newline in Python (which SQLite's
+    ``REGEXP`` is implemented with) and in MySQL.
+    """
+    return {"sqlite": r"\Z", "mysql": r"\z"}.get(connection.vendor, "$")
 
 
 def _pk_values(rows: QuerySet, model: type[models.Model], ctype: Any) -> QuerySet:
@@ -128,30 +145,56 @@ def _pk_values(rows: QuerySet, model: type[models.Model], ctype: Any) -> QuerySe
     well-formed key>``. Converting this side (rather than casting the outer
     primary key to text, as django-guardian does) keeps the outer query on
     its primary-key index.
+
+    "Well-formed" means canonical: only the spelling ``str(obj.pk)`` produces
+    is converted. Any other row yields ``NULL`` and matches nothing.
     """
     pk: Any = model._meta.pk
     while isinstance(pk, models.ForeignKey):  # multi-table inheritance
         pk = pk.target_field
-
-    def guarded(pattern: str, value: Any, output_field: Any) -> QuerySet:
-        return rows.annotate(
-            _pk=Case(
-                When(content_type=ctype, object_pk__regex=pattern, then=value),
-                output_field=output_field,
-            )
-        ).values("_pk")
+    end = _end_of_text(connections[rows.db])
 
     if isinstance(pk, models.IntegerField):
-        return guarded(
-            _INTEGER_KEY, Cast("object_pk", BigIntegerField()), BigIntegerField()
-        )
+        as_integer = Cast("object_pk", BigIntegerField())
+        return rows.annotate(
+            _pk=Case(
+                When(
+                    content_type=ctype,
+                    object_pk__regex=_INTEGER_KEY + end,
+                    then=as_integer,
+                ),
+                # A 19-digit key is cast only if it is in range: compared as
+                # text, which orders equally long digit strings as numbers.
+                When(
+                    content_type=ctype,
+                    object_pk__regex=_INTEGER_KEY_19 + end,
+                    object_pk__lte=_BIGINT_MAX,
+                    then=as_integer,
+                ),
+                When(
+                    content_type=ctype,
+                    object_pk__regex=_NEGATIVE_KEY_19 + end,
+                    object_pk__lte=_BIGINT_MIN,
+                    then=as_integer,
+                ),
+                output_field=BigIntegerField(),
+            )
+        ).values("_pk")
     if isinstance(pk, models.UUIDField):
         if connections[rows.db].features.has_native_uuid_field:
-            return guarded(
-                _UUID_KEY, Cast("object_pk", models.UUIDField()), models.UUIDField()
-            )
+            as_key: Any = Cast("object_pk", models.UUIDField())
+            key_field: Any = models.UUIDField()
+        else:
+            # Stored as 32 hexadecimal digits where there is no uuid type.
+            as_key = Replace("object_pk", Value("-"), Value(""))
+            key_field = CharField()
         return rows.annotate(
-            _pk=Replace("object_pk", Value("-"), Value(""), output_field=CharField())
+            _pk=Case(
+                When(
+                    content_type=ctype, object_pk__regex=_UUID_KEY + end, then=as_key
+                ),
+                output_field=key_field,
+            )
         ).values("_pk")
     return rows.values("object_pk")
 

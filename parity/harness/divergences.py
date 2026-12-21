@@ -98,6 +98,95 @@ CATALOGUE: tuple[Divergence, ...] = (
         handling="excused",
     ),
     Divergence(
+        slug="codenames-listed-once",
+        summary="A codename is listed once",
+        guardian=(
+            "get_group_perms repeats a codename for every one of the user's "
+            "groups that holds it, and a prefetched checker's get_perms for "
+            "every grant (user and each group)."
+        ),
+        walls="Each codename once.",
+        handling="compared as sets",
+    ),
+    Divergence(
+        slug="prefetch-replaces-cache",
+        summary="prefetch_perms replaces what a checker knew",
+        guardian=(
+            "Calling prefetch_perms again on a checker appends the current "
+            "grants to those it had cached: revoked permissions stay."
+        ),
+        walls="The checker's knowledge of the prefetched objects is replaced.",
+        handling="not probed (a checker is prefetched once)",
+    ),
+    Divergence(
+        slug="auto-prefetch-per-model",
+        summary="Auto-prefetch is per model",
+        guardian=(
+            "With AUTO_PREFETCH the first check loads the user's grants on "
+            "every model and keeps them on the user instance."
+        ),
+        walls=(
+            "The first check of each model loads that model. A grant made on "
+            "another model in between is therefore seen by the same instance."
+        ),
+        handling="readers are fresh instances after every write",
+    ),
+    Divergence(
+        slug="uuid-keys-in-shared-generic-table",
+        summary="UUID-keyed models work in the generic tables on PostgreSQL",
+        guardian=(
+            "get_objects_for_user / get_objects_for_group cast every "
+            "object_pk the planner happens to visit to uuid. Once the same "
+            "user or group also holds a grant on a model with another kind of "
+            "key, PostgreSQL may fail the query with DataError (invalid input "
+            "syntax for type uuid)."
+        ),
+        walls=(
+            "The cast is guarded by the content type and the shape of the "
+            "key. The answer is checked against the reference."
+        ),
+        handling="checked against the reference",
+    ),
+    Divergence(
+        slug="keys-are-compared-as-written",
+        summary="A stored key counts only if it is the object's key as written",
+        guardian=(
+            "Grants are stored under str(obj.pk) and has_perm looks for "
+            "exactly that. The list APIs are looser in places: a key such as "
+            "'01', or a UUID in upper case, is converted on some code paths "
+            "(and some databases) and then lists an object that has_perm "
+            "denies; a key that cannot be converted makes the call fail."
+        ),
+        walls=(
+            "The same rule everywhere: only the spelling str(obj.pk) produces "
+            "names the object. Never more generous than has_perm."
+        ),
+        handling="pinned; the API never stores such keys, so the fuzzers never meet one",
+    ),
+    Divergence(
+        slug="orphan-cleanup-unparsable-keys",
+        summary="Orphan cleanup survives keys it cannot parse",
+        guardian=(
+            "clean_orphan_obj_perms looks every row's object up through the "
+            "generic foreign key. A key that is not valid for the model (text "
+            "where an integer is expected, left behind by a change of key "
+            "type, say) raises ValueError or ValidationError and the run stops."
+        ),
+        walls="Such a row cannot point at an object: it is an orphan and is removed.",
+        handling="pinned; the generators never store such keys",
+    ),
+    Divergence(
+        slug="manager-klass-returns-queryset",
+        summary="A manager passed as klass always comes back as a queryset",
+        guardian=(
+            "For a superuser, or a holder of the model-level permission, "
+            "get_objects_for_user returns klass as it was given: a Manager "
+            "stays a Manager, which cannot be iterated."
+        ),
+        walls="A queryset in every case.",
+        handling="a returned manager is read through .all()",
+    ),
+    Divergence(
         slug="mixed-storage-several-perms",
         summary="Models with one direct and one generic table can be queried",
         guardian=(
@@ -105,8 +194,8 @@ CATALOGUE: tuple[Divergence, ...] = (
             "when a model keeps user grants in a direct table and group grants "
             "in the generic one (integer and text keys are sorted together)."
         ),
-        walls="Answers. The answer is checked against guardian's own, one permission at a time.",
-        handling="checked against an oracle",
+        walls="Answers. The answer is checked against the reference.",
+        handling="checked against the reference",
     ),
 )
 
@@ -223,19 +312,40 @@ def steer_around(world: World, op: tuple) -> str | None:
     return None
 
 
-def mixed_storage_several_perms(world: World, probe: tuple, guardian_answer: Any) -> bool:
-    """Is this guardian's ``TypeError`` on a mixed-storage model?
-    (``mixed-storage-several-perms``)"""
-    if probe[0] != "gofu" or guardian_answer != ("raises", "TypeError"):
-        return False
+def _probe_models(probe: tuple) -> list[str]:
+    """Keys of the models a ``gofu`` / ``gofg`` probe can be about."""
     klass = probe[3]
-    keys = [key for key, info in MODELS.items() if info.user_storage != info.group_storage]
     if klass[0] in ("model", "manager", "qs"):
-        return klass[1] in keys
+        return [klass[1]]
     # klass=None: the model comes from the permissions' app label and codename.
     names = [probe[2][1]] if probe[2][0] == "one" else list(probe[2][1])
     codes = {name.split(".", 1)[-1] for name in names}
-    return any(codes & set(MODELS[key].codenames) for key in keys)
+    return [key for key, info in MODELS.items() if codes & set(info.codenames)]
+
+
+def guardian_cannot_answer(world: World, probe: tuple, guardian_answer: Any) -> str | None:
+    """The slug of the documented way django-guardian failed here, if it did.
+
+    ``mixed-storage-several-perms``: ``TypeError`` for a model with one
+    direct and one generic table. ``uuid-keys-in-shared-generic-table``:
+    ``DataError`` on PostgreSQL for a UUID-keyed model in the generic tables.
+    The caller then checks Walls against the reference instead.
+    """
+    from django.db import connection
+
+    if probe[0] not in ("gofu", "gofg"):
+        return None
+    infos = [MODELS[key] for key in _probe_models(probe)]
+    if guardian_answer == ("raises", "TypeError"):
+        if any(info.user_storage != info.group_storage for info in infos):
+            return "mixed-storage-several-perms"
+    if guardian_answer == ("raises", "DataError") and connection.vendor == "postgresql":
+        if any(
+            info.pk_kind == "uuid" and "generic" in (info.user_storage, info.group_storage)
+            for info in infos
+        ):
+            return "uuid-keys-in-shared-generic-table"
+    return None
 
 
 def anonymous_row_missing_no_object(world: World, probe: tuple, theirs: Any, ours: Any) -> bool:
@@ -247,6 +357,9 @@ def anonymous_row_missing_no_object(world: World, probe: tuple, theirs: Any, our
         return False
     if not (isinstance(theirs, dict) and isinstance(ours, dict)):
         return False
-    return all(answer == ("raises", "DoesNotExist") for answer in theirs.values()) and all(
-        answer in (False, []) for answer in ours.values()
+    missing = ("raises", "DoesNotExist")
+    return (
+        missing in theirs.values()
+        and all(answer in (False, []) for answer in ours.values())
+        and all(theirs[name] in (missing, ours[name]) for name in theirs)
     )
