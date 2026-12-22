@@ -280,10 +280,9 @@ UNPARSABLE = [
     ("folder", ""),
     ("doc", "abc"),
     ("doc", UUID[:-1]),
-    # An integer, but not one the column can hold.
-    ("folder", "9" * 30),
-    ("folder", str(2**63)),
 ]
+#: Integers, but not ones the column can hold.
+OUT_OF_RANGE = ["9" * 30, str(2**63), str(-(2**63) - 1)]
 
 
 @pytest.mark.parametrize(
@@ -301,18 +300,37 @@ def test_orphan_cleanup_removes_a_key_that_cannot_be_parsed(key, object_pk):
 
     with pytest.raises(Exception) as raised, transaction.atomic():
         GUARDIAN.utils.clean_orphan_obj_perms()
-    assert type(raised.value).__name__ in (
-        "ValueError",
-        "ValidationError",
-        "OverflowError",  # SQLite, for an integer out of range
-        "DataError",  # PostgreSQL, for the same
-    )
+    assert type(raised.value).__name__ in ("ValueError", "ValidationError")
     assert (
         len(stored_rows(GUARDIAN, world)) == 4
     )  # the run stopped: nothing was removed
 
     assert WALLS.utils.clean_orphan_obj_perms() == 3
     assert [row[-1] for row in stored_rows(WALLS, world)] == [str(world.pk(key, 1))]
+
+
+@pytest.mark.parametrize("object_pk", OUT_OF_RANGE)
+def test_orphan_cleanup_removes_an_integer_key_that_is_out_of_range(object_pk):
+    """No object can have such a key. Walls removes the row everywhere;
+    django-guardian does on PostgreSQL and fails on SQLite, whose driver
+    refuses the number."""
+    world = build()
+    plant(world, "folder", object_pk)
+    for side in SIDES:
+        side.shortcuts.assign_perm("view_folder", world.user(1), world.obj("folder", 1))
+
+    assert WALLS.utils.clean_orphan_obj_perms() == 2  # the user's row, the group's
+    assert [row[-1] for row in stored_rows(WALLS, world)] == [
+        str(world.pk("folder", 1))
+    ]
+    try:
+        with transaction.atomic():
+            removed = GUARDIAN.utils.clean_orphan_obj_perms()
+    except OverflowError:
+        assert connection.vendor == "sqlite"
+    else:
+        assert removed == 2
+        assert stored_rows(GUARDIAN, world) == stored_rows(WALLS, world)
 
 
 def test_orphan_cleanup_agrees_on_keys_that_parse():
