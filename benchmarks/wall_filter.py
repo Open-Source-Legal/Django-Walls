@@ -77,10 +77,9 @@ def main():
         for obj in objects[10:20]:
             assign_perm(f"change_{name}", team, obj)
 
-    print(f"{'':44}{'walls enforced':>26}{'not enforced':>26}")
-    print(
-        f"{'':44}{'build  compile  run   total':>26}{'build  compile  run   total':>26}"
-    )
+    columns = f"{'build':>7}{'compile':>9}{'run':>7}{'total':>8}"
+    print(f"{'':46}{'walls enforced':>31}  {'not enforced':>31}")
+    print(f"{'':46}{columns}  {columns}")
     for label, (model, _) in cases.items():
         name = model._meta.model_name
         codes = [f"{action}_{name}" for action in ("view", "change", "delete", "add")]
@@ -96,11 +95,11 @@ def main():
                     plain = measure(call)
                 mode = "any of" if any_perm else "all of"
                 row = f"{label}, {mode} {count} permission{'s' if count > 1 else ''}"
-                cells = "".join(
-                    f"{b:6.2f} {c:7.2f} {r:5.2f} {b + c + r:7.2f}"
+                cells = "  ".join(
+                    f"{b:7.2f}{c:9.2f}{r:7.2f}{b + c + r:8.2f}"
                     for b, c, r in (enforced, plain)
                 )
-                print(f"{row:44}{cells}")
+                print(f"{row:46}{cells}")
 
 
 if __name__ == "__main__":
