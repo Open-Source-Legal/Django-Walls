@@ -1,14 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-22)
 
 A guardian-parity suite (`parity/`) now runs django-guardian and Walls side
 by side on the same models and requires the same answer to every question:
 seeded random sequences, property-based search, exhaustive enumeration of
 every way a permission can be held, and differential tests of the views,
-admin, orphan cleanup and data migration. Everything below was found by it.
-The README's "Differences from django-guardian" is now the complete, tested
-list.
+admin, orphan cleanup and data migration. Nearly everything below was found
+by it. The README's "Differences from django-guardian" is now the complete,
+tested list.
+
+The comparison is with django-guardian 3.5.3. django-guardian 3.5.4, out on
+the day of this release, changes some answers (`get_objects_for_user` for
+inactive users and for a missing anonymous user among them); Walls follows
+3.5.3 in this release.
 
 Faster:
 

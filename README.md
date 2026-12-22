@@ -369,8 +369,8 @@ By design:
 - **Ethical walls are on by default.** With no walls in the way they change no
   result. Set `WALLS_ENFORCE_WALLS = False` to skip the check entirely.
 
-Where django-guardian 3.5 is inconsistent with itself or fails, Walls does the
-consistent thing instead of copying it:
+Where django-guardian 3.5.3 is inconsistent with itself or fails, Walls does
+the consistent thing instead of copying it:
 
 - **Bulk grants to a user go by the stored grants.**
   `assign_perm(perm, user, queryset)` stores a grant on every object that has
