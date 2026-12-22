@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-22)
 
-Follows django-guardian 3.5.4, which changed some answers. The parity suite
-now runs against 3.5.4 and holds Walls to it.
+A guardian-parity suite (`parity/`) now runs django-guardian and Walls side
+by side on the same models and requires the same answer to every question:
+seeded random sequences, property-based search, exhaustive enumeration of
+every way a permission can be held, and differential tests of the views,
+admin, orphan cleanup and data migration. Nearly everything below was found
+by it. The README's "Differences from django-guardian" is now the complete,
+tested list.
+
+The comparison is with django-guardian 3.5.4, which came out on the day of
+this release and changed some answers; Walls follows it.
 
 Changed, as in django-guardian 3.5.4:
 
@@ -24,26 +32,10 @@ Changed, as in django-guardian 3.5.4:
   gets every object of another model of the app that has a permission with
   the same codename.
 
-Three entries leave the README's "Differences from django-guardian", because
-guardian now does what Walls did: bulk grants go by the stored grants, models
-with one direct and one generic table can be queried for several
-permissions, and a check without an object does not fail for want of an
-anonymous user.
-
-## 0.2.0 (2026-12-22)
-
-A guardian-parity suite (`parity/`) now runs django-guardian and Walls side
-by side on the same models and requires the same answer to every question:
-seeded random sequences, property-based search, exhaustive enumeration of
-every way a permission can be held, and differential tests of the views,
-admin, orphan cleanup and data migration. Nearly everything below was found
-by it. The README's "Differences from django-guardian" is now the complete,
-tested list.
-
-The comparison is with django-guardian 3.5.3. django-guardian 3.5.4, out on
-the day of this release, changes some answers (`get_objects_for_user` for
-inactive users and for a missing anonymous user among them); Walls follows
-3.5.3 in this release.
+django-guardian 3.5.4 in turn now does three things Walls already did (bulk
+grants go by the stored grants, models with one direct and one generic table
+can be queried for several permissions, a check without an object does not
+fail for want of an anonymous user), so those are no longer differences.
 
 Faster:
 
