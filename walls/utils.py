@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from collections import defaultdict
+from functools import lru_cache
 from math import ceil
 from typing import Any
 
@@ -71,6 +72,34 @@ def get_anonymous_user() -> Any:
     if ttl > 0 or ttl == -1:
         return _get_anonymous_user_cached()
     return _get_anonymous_user_uncached()
+
+
+@lru_cache(None)
+def _warn_missing_anonymous_user(username: str) -> None:
+    """Once per process: a missing row would otherwise flood the log."""
+    logger.warning(
+        "Anonymous user %r does not exist; denying object permissions for "
+        "anonymous users. Run `manage.py migrate` to recreate it, or set "
+        "ANONYMOUS_USER_NAME = None to disable anonymous user support.",
+        username,
+    )
+
+
+def get_anonymous_user_or_none() -> Any | None:
+    """The anonymous user row, or ``None`` when there is none to be had.
+
+    ``None`` when anonymous support is switched off (``ANONYMOUS_USER_NAME =
+    None``) or the row does not exist (after a database restore, say). The
+    read side treats that as "no access" rather than failing: whatever was
+    granted to the row went with it.
+    """
+    if walls_settings.ANONYMOUS_USER_NAME is None:
+        return None
+    try:
+        return get_anonymous_user()
+    except get_user_model().DoesNotExist:
+        _warn_missing_anonymous_user(walls_settings.ANONYMOUS_USER_NAME)
+        return None
 
 
 # --------------------------------------------------------------------------

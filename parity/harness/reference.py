@@ -163,29 +163,25 @@ def objects_for_user(world: World, probe: tuple) -> set[str] | None:
     key, codenames, candidates = question
     index = 0 if user_ref[0] == "anon" else user_ref[1]
     record = world.users[index % len(world.users)]
+    # An anonymous visitor is the anonymous user row; without the row,
+    # nobody. An inactive user gets nothing, superuser or not.
     if user_ref[0] == "anon" and not record["alive"]:
-        return None  # no anonymous user row: both libraries raise
-    if flags[WITH_SUPERUSER] and record["is_superuser"] and user_ref[0] != "anon":
+        return set()
+    if not record["is_active"]:
+        return set()
+    if flags[WITH_SUPERUSER] and record["is_superuser"]:
         return set(candidates)
     snap = snapshot(world)
     groups = snap.memberships.get(record["pk"], set())
 
     if flags[GLOBAL_PERMS] and flags[WITH_SUPERUSER]:
-        # ModelBackend: an inactive user holds nothing, an active superuser
-        # everything; a codename is matched within the app, not the model.
-        if not record["is_active"]:
-            held_globally: set[str] = set()
-        elif record["is_superuser"]:
-            held_globally = set(codenames)
-        else:
-            owned = set(snap.model_level.get(("user", record["pk"]), ()))
-            for group in groups:
-                owned |= snap.model_level.get(("group", group), set())
-            held_globally = {
-                code
-                for code in codenames
-                if any(p[0] == APP and p[2] == code for p in owned)
-            }
+        # A model-level permission counts for the model it belongs to, not
+        # for another model of the app that has the same codename.
+        model_name = MODELS[key].model._meta.model_name
+        owned = set(snap.model_level.get(("user", record["pk"]), ()))
+        for group in groups:
+            owned |= snap.model_level.get(("group", group), set())
+        held_globally = {code for code in codenames if (APP, model_name, code) in owned}
         remaining = codenames - held_globally
         if held_globally and (not remaining or flags[ANY_PERM]):
             return set(candidates)

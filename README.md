@@ -353,7 +353,8 @@ side and fails on any disagreement that is not on this list.
 By design:
 
 - **Fewer queries.** Tests that assert an exact query count around grants or
-  checks may need a lower number.
+  checks may need a lower number. A check without an object, for one, never
+  looks the anonymous user up.
 - **Auto-prefetch is per model.** Guardian loads a user's grants on every model
   at once; Walls loads the model being checked. A grant made on another model
   after the first check is therefore seen by the same user instance. The store
@@ -364,19 +365,17 @@ By design:
 - **Indexes.** The generic tables carry `(user, content_type, object_pk)` and
   `(content_type, object_pk)` indexes plus the unique constraint. Guardian's
   additional four-column index is covered by that constraint and is left out.
-- **`GUARDIAN_LEGACY_GLOBAL_PERMS_GROUP_UNION`** is not supported. It restored
-  behaviour that guardian itself classes as insecure.
+- **`GUARDIAN_LEGACY_GLOBAL_PERMS_GROUP_UNION`** and
+  **`GUARDIAN_LEGACY_INACTIVE_USER_OBJECTS`** are not supported. They restore
+  behaviour that guardian itself classes as insecure: counting a group's grant
+  towards a permission it does not hold, and listing objects for inactive
+  users.
 - **Ethical walls are on by default.** With no walls in the way they change no
   result. Set `WALLS_ENFORCE_WALLS = False` to skip the check entirely.
 
-Where django-guardian 3.5.3 is inconsistent with itself or fails, Walls does
+Where django-guardian 3.5.4 is inconsistent with itself or fails, Walls does
 the consistent thing instead of copying it:
 
-- **Bulk grants to a user go by the stored grants.**
-  `assign_perm(perm, user, queryset)` stores a grant on every object that has
-  none. Guardian skips objects on which the user *effectively* holds the
-  permission (through a group, or as a superuser), so the access ends with the
-  membership; for an inactive user it fails on the unique constraint.
 - **Bulk grants check that the permission belongs to the model**
   (`ValidationError`), as single grants do in both libraries. Guardian's bulk
   calls store a `Permission` of another model as it is.
@@ -399,17 +398,13 @@ the consistent thing instead of copying it:
   `get_objects_for_user` casts every key it visits to `uuid` and can fail with
   `DataError` once the same user also holds a grant on a model with integer or
   text keys.
-- **Models with one direct and one generic table can be queried** for several
-  permissions at once. Guardian raises `TypeError`.
 - **Orphan cleanup survives keys it cannot parse.** A key that is not valid
   for its model (left behind by a change of key type, say) is an orphan and is
-  removed. Guardian's `clean_orphan_obj_perms` raises and stops.
+  removed. Guardian's `clean_orphan_obj_perms` raises and stops; on SQLite it
+  also does for an integer the column cannot hold.
 - **A grant on a deleted object is stored under any content-type function.**
   With a custom `GUARDIAN_GET_CONTENT_TYPE`, guardian raises `AttributeError`
   for it; with the default function both libraries store the (orphan) grant.
-- **Checks without an object never look for the anonymous user.**
-  `AnonymousUser().has_perm(perm)` costs no query. Guardian loads the anonymous
-  user row first and raises `User.DoesNotExist` if it is missing.
 - **A manager passed as klass always comes back as a queryset.** For a
   superuser guardian returns the manager itself, which cannot be iterated.
 - **A codename is listed once.** Guardian's `get_group_perms` repeats a

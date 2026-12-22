@@ -301,13 +301,6 @@ def _apply_on(side: Side, world: World, op: Op) -> Outcome:
             ident_arg(world, ident, write=True),
             target_arg(world, target, write=True),
         )
-        if side is GUARDIAN and divergences.bulk_assign_by_effective_perm(world, op):
-            return guarded(
-                world,
-                lambda: _assign_each(
-                    side, world, perm, ident, target, strip_label=True
-                ),
-            )
         return guarded(world, lambda: function(*args), normalize_write)
 
     if name == "mgr":
@@ -331,13 +324,6 @@ def _apply_on(side: Side, world: World, op: Op) -> Outcome:
         kwargs = {}
         if method in ("bulk_assign_perm", "assign_perm_to_many"):
             kwargs["ignore_conflicts"] = ignore_conflicts
-        if side is GUARDIAN and divergences.bulk_assign_by_effective_perm(world, op):
-            return guarded(
-                world,
-                lambda: _assign_each(
-                    side, world, perm, ident, target, strip_label=False
-                ),
-            )
         return guarded(
             world, lambda: getattr(manager, method)(*args, **kwargs), normalize_write
         )
@@ -407,47 +393,6 @@ def _stored(side: Side, kind: str, who: Any, obj: Any) -> Any:
     if model.objects.is_generic():
         return rows.filter(content_type=get_content_type(obj), object_pk=str(obj.pk))
     return rows.filter(content_object_id=obj.pk)
-
-
-def _assign_each(
-    side: Side,
-    world: World,
-    perm: tuple,
-    ident: tuple,
-    target: tuple,
-    *,
-    strip_label: bool,
-) -> Any:
-    """What a bulk grant to a user means, spelled out one object at a time.
-
-    Stands in for django-guardian's ``bulk_assign_perm`` where it decides by
-    the user's *effective* permission instead of the stored grants (see
-    :func:`parity.harness.divergences.bulk_assign_by_effective_perm`).
-    Returns what the bulk call returns: the rows that were created.
-    """
-    from guardian.ctypes import get_content_type
-
-    user, _ = side.utils.get_identity(ident_arg(world, ident, write=True))
-    objects = target_arg(world, target, write=True)
-    permission = perm_arg(world, perm)
-    if strip_label and isinstance(permission, str) and "." in permission:
-        permission = permission.split(".", 1)[1]  # what the shortcut does
-    if isinstance(objects, list) and not objects:
-        # An empty list is answered before the permission is looked at.
-        return None if strip_label else ("rows", [])
-    model = objects[0].__class__ if isinstance(objects, list) else objects.model
-    if isinstance(permission, str):
-        permission = Permission.objects.get(
-            content_type=get_content_type(model), codename=permission
-        )
-    instances = list(objects)
-    manager = side.perm_model("user", model).objects
-    created = []
-    for instance in instances:
-        if _stored(side, "user", user, instance).filter(permission=permission).exists():
-            continue
-        created.append(manager.assign_perm(permission, user, instance))
-    return normalize_write(world, created)
 
 
 def _multi_through_guardian(

@@ -98,16 +98,14 @@ every night.
 ## When the two are meant to differ
 
 `harness/divergences.py` is the complete list, mirrored in the README under
-"Differences from django-guardian". Each entry is handled in one of three
-ways so that the fuzzers can keep going past it:
+"Differences from django-guardian". Each entry is handled in one of two ways
+so that the fuzzers can keep going past it:
 
-- **emulated** - the guardian side is given the intended meaning (a bulk
-  grant spelled out one object at a time);
 - **steered around** - the generators' call is not made (a `Permission` of
   another model in a bulk grant);
 - **checked against the reference** - where django-guardian fails outright
-  (`DataError` on PostgreSQL for UUID keys, `TypeError` for mixed storage),
-  Walls is compared with `harness/reference.py`: the rule written out a third
+  (`DataError` on PostgreSQL for UUID keys), Walls is compared with
+  `harness/reference.py`: the rule written out a third
   time in plain Python over the stored grants. The reference has to agree
   with django-guardian every time guardian does answer, which is what
   entitles it to stand in when guardian does not.
@@ -115,6 +113,16 @@ ways so that the fuzzers can keep going past it:
 A new divergence needs an entry there, a line in the README and a test in
 `tests/test_divergences.py`; `test_the_catalogue_is_documented` keeps the
 first two in step.
+
+## A new django-guardian release
+
+The `parity` extra pins the exact guardian release the suite documents,
+because even a patch release changes answers. To move to a new one: change
+the pin in `pyproject.toml`, run `python -m parity.explore` to see every kind
+of disagreement at once, then for each either change Walls or add it to the
+list. Entries guardian has fixed are retired the same way: 3.5.4 settled three
+(bulk grants by stored rows, mixed-storage models, a missing anonymous user),
+and `tests/test_divergences.py` now holds both libraries to one answer there.
 
 ## Why not twin models
 

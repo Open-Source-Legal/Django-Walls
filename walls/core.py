@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import AnonymousUser, Permission
 from django.db.models import Model, Q, QuerySet
 from django.utils.encoding import force_str
 
@@ -14,6 +14,7 @@ from walls.conf import settings as walls_settings
 from walls.ctypes import get_content_type
 from walls.utils import (
     PERMS_CACHE_ATTR,
+    get_anonymous_user_or_none,
     get_group_obj_perms_model,
     get_identity,
     get_user_obj_perms_model,
@@ -48,14 +49,27 @@ class ObjectPermissionChecker:
     """
 
     def __init__(self, user_or_group: Any = None) -> None:
-        self.user, self.group = get_identity(user_or_group)
         self._obj_perms_cache: dict[tuple[Any, str], list[str]] = {}
         self._all_codenames: dict[Any, list[str]] = {}
+        if isinstance(user_or_group, AnonymousUser):
+            user_or_group = get_anonymous_user_or_none()
+            if user_or_group is None:
+                # No row stands in for anonymous visitors: nobody to hold
+                # anything.
+                self.user, self.group = None, None
+                return
+        self.user, self.group = get_identity(user_or_group)
+
+    def _holds_nothing(self) -> bool:
+        """An inactive user, or an anonymous visitor without a row."""
+        if self.user is None:
+            return self.group is None
+        return not self.user.is_active
 
     # --------------------------------------------------------------- checks
     def has_perm(self, perm: str, obj: Model) -> bool:
         """``perm`` may carry an app label; it is ignored when present."""
-        if self.user and not self.user.is_active:
+        if self._holds_nothing():
             return False
         if "." in perm:
             _, perm = perm.split(".", 1)
@@ -71,7 +85,7 @@ class ObjectPermissionChecker:
 
     def get_perms(self, obj: Model) -> list[str]:
         """Codenames the user or group effectively holds on ``obj``."""
-        if self.user and not self.user.is_active:
+        if self._holds_nothing():
             return []
         ctype = get_content_type(obj)
         key = (ctype.id, force_str(obj.pk))
@@ -140,14 +154,14 @@ class ObjectPermissionChecker:
 
     def get_user_perms(self, obj: Model) -> QuerySet:
         """Codenames granted to the user directly (groups not included)."""
-        if not self.user or not self.user.is_active:
+        if not self.user or self._holds_nothing():
             return Permission.objects.none().values_list("codename", flat=True)
         ctype = get_content_type(obj)
         return self._codenames(ctype, self._user_rows(obj, ctype))
 
     def get_group_perms(self, obj: Model) -> QuerySet:
         """Codenames granted through the user's groups, or to the group."""
-        if self.user and not self.user.is_active:
+        if self._holds_nothing():
             return Permission.objects.none().values_list("codename", flat=True)
         ctype = get_content_type(obj)
         return self._codenames(ctype, self._group_rows(obj, ctype))
@@ -165,7 +179,7 @@ class ObjectPermissionChecker:
 
         Walls are not resolved here; ``get_perms`` applies them per object.
         """
-        if self.user and not self.user.is_active:
+        if self._holds_nothing():
             return []
         pks, model, ctype = _get_pks_model_and_ctype(objects)
         if model is None:

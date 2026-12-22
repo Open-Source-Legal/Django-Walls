@@ -10,10 +10,32 @@ admin, orphan cleanup and data migration. Nearly everything below was found
 by it. The README's "Differences from django-guardian" is now the complete,
 tested list.
 
-The comparison is with django-guardian 3.5.3. django-guardian 3.5.4, out on
-the day of this release, changes some answers (`get_objects_for_user` for
-inactive users and for a missing anonymous user among them); Walls follows
-3.5.3 in this release.
+The comparison is with django-guardian 3.5.4, which came out on the day of
+this release and changed some answers; Walls follows it.
+
+Changed, as in django-guardian 3.5.4:
+
+- `get_objects_for_user` returns nothing for an inactive user, superusers
+  included. Every check (`has_perm`, the checker, the backend) already denied
+  them; a list no longer shows what a check refuses. django-guardian's
+  `GUARDIAN_LEGACY_INACTIVE_USER_OBJECTS`, which restores the old answer, is
+  not supported.
+- Without an anonymous user row (it is missing, or `ANONYMOUS_USER_NAME` is
+  `None`), anonymous visitors hold nothing: the backend, the checker,
+  `get_perms` and `get_objects_for_user` answer "no" or an empty result
+  instead of raising `User.DoesNotExist`. A missing row is logged once.
+  `walls.utils.get_anonymous_user_or_none` is the lookup behind it.
+- `get_objects_for_user(AnonymousUser(), ...)` goes by the anonymous user
+  row throughout: an inactive row gets nothing, a superuser row everything.
+- A model-level permission counts in `get_objects_for_user` only for the
+  model it belongs to. A user holding `app.share` for one model no longer
+  gets every object of another model of the app that has a permission with
+  the same codename.
+
+django-guardian 3.5.4 in turn now does three things Walls already did (bulk
+grants go by the stored grants, models with one direct and one generic table
+can be queried for several permissions, a check without an object does not
+fail for want of an anonymous user), so those are no longer differences.
 
 Faster:
 

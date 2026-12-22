@@ -281,6 +281,8 @@ UNPARSABLE = [
     ("doc", "abc"),
     ("doc", UUID[:-1]),
 ]
+#: Integers, but not ones the column can hold.
+OUT_OF_RANGE = ["9" * 30, str(2**63), str(-(2**63) - 1)]
 
 
 @pytest.mark.parametrize(
@@ -296,7 +298,7 @@ def test_orphan_cleanup_removes_a_key_that_cannot_be_parsed(key, object_pk):
         side.shortcuts.assign_perm(view, world.user(1), world.obj(key, 2))
     world.delete_obj(key, 2)
 
-    with pytest.raises((ValueError, Exception)) as raised, transaction.atomic():
+    with pytest.raises(Exception) as raised, transaction.atomic():
         GUARDIAN.utils.clean_orphan_obj_perms()
     assert type(raised.value).__name__ in ("ValueError", "ValidationError")
     assert (
@@ -307,12 +309,36 @@ def test_orphan_cleanup_removes_a_key_that_cannot_be_parsed(key, object_pk):
     assert [row[-1] for row in stored_rows(WALLS, world)] == [str(world.pk(key, 1))]
 
 
+@pytest.mark.parametrize("object_pk", OUT_OF_RANGE)
+def test_orphan_cleanup_removes_an_integer_key_that_is_out_of_range(object_pk):
+    """No object can have such a key. Walls removes the row everywhere;
+    django-guardian does on PostgreSQL and fails on SQLite, whose driver
+    refuses the number."""
+    world = build()
+    plant(world, "folder", object_pk)
+    for side in SIDES:
+        side.shortcuts.assign_perm("view_folder", world.user(1), world.obj("folder", 1))
+
+    assert WALLS.utils.clean_orphan_obj_perms() == 2  # the user's row, the group's
+    assert [row[-1] for row in stored_rows(WALLS, world)] == [
+        str(world.pk("folder", 1))
+    ]
+    try:
+        with transaction.atomic():
+            removed = GUARDIAN.utils.clean_orphan_obj_perms()
+    except OverflowError:
+        assert connection.vendor == "sqlite"
+    else:
+        assert removed == 2
+        assert stored_rows(GUARDIAN, world) == stored_rows(WALLS, world)
+
+
 def test_orphan_cleanup_agrees_on_keys_that_parse():
     """Misspelt but parsable keys: both libraries look the object up by the
     parsed value, find it, and keep the row."""
     world = build()
     number = world.pk("folder", 0)
-    for object_pk in (f"0{number}", f" {number}", "9" * 30, str(2**63), "-1"):
+    for object_pk in (f"0{number}", f" {number}", "-1", "987654321"):
         plant(world, "folder", object_pk)
     counts = [side.utils.clean_orphan_obj_perms() for side in SIDES]
     assert counts[0] == counts[1] > 0
