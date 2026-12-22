@@ -7,8 +7,14 @@ exceptions named in this module. Each exception is
   django-guardian" (a test keeps the two in step),
 * pinned by a test in ``parity/tests/test_divergences.py`` that shows both
   behaviours side by side, so the list cannot quietly go stale, and
-* either emulated (the guardian side is given the intended meaning) or
-  steered around, so the fuzzers go on comparing everything that follows.
+* either steered around by the generators or, where django-guardian fails
+  outright, checked against the reference, so the fuzzers go on comparing
+  everything that follows.
+
+Entries are retired as django-guardian changes: 3.5.4 settled three of them
+(bulk grants by stored rows, mixed-storage models, a missing anonymous user),
+and ``parity/tests/test_divergences.py`` now holds the two libraries to the
+same answer there.
 
 Nothing else is excused: a disagreement that is not named here fails.
 """
@@ -31,24 +37,6 @@ class Divergence:
 
 
 CATALOGUE: tuple[Divergence, ...] = (
-    Divergence(
-        slug="bulk-grant-by-stored-rows",
-        summary="Bulk grants to a user go by the stored grants",
-        guardian=(
-            "bulk_assign_perm skips every object on which the user already "
-            "*effectively* holds the permission: through a group, or because "
-            "the user is a superuser. No row is stored, so the access is gone "
-            "when the membership or the superuser flag is. For an inactive "
-            "user it re-inserts existing grants and fails on the unique "
-            "constraint."
-        ),
-        walls=(
-            "A direct grant is stored on every object that does not have one, "
-            "whatever the user holds by other means - what assign_perm does "
-            "for a single object in both libraries."
-        ),
-        handling="emulated",
-    ),
     Divergence(
         slug="bulk-grant-validates-permission",
         summary="Bulk grants check that the permission belongs to the model",
@@ -82,20 +70,6 @@ CATALOGUE: tuple[Divergence, ...] = (
         ),
         walls="The table the model is configured to use, as assign_perm does.",
         handling="steered",
-    ),
-    Divergence(
-        slug="anonymous-row-missing-no-object",
-        summary="Checks without an object never look for the anonymous user",
-        guardian=(
-            "The backend loads the anonymous user row before it looks at the "
-            "object, so anonymous.has_perm(perm) costs a query and raises "
-            "User.DoesNotExist when that row is missing."
-        ),
-        walls=(
-            "Without a model instance there is nothing for an object backend "
-            "to say: False (or an empty set), no query."
-        ),
-        handling="excused",
     ),
     Divergence(
         slug="codenames-listed-once",
@@ -213,17 +187,6 @@ CATALOGUE: tuple[Divergence, ...] = (
         walls="A queryset in every case.",
         handling="a returned manager is read through .all()",
     ),
-    Divergence(
-        slug="mixed-storage-several-perms",
-        summary="Models with one direct and one generic table can be queried",
-        guardian=(
-            "get_objects_for_user with several permissions raises TypeError "
-            "when a model keeps user grants in a direct table and group grants "
-            "in the generic one (integer and text keys are sorted together)."
-        ),
-        walls="Answers. The answer is checked against the reference.",
-        handling="checked against the reference",
-    ),
 )
 
 
@@ -302,38 +265,6 @@ def _unsaved(target: tuple) -> bool:
     )
 
 
-def bulk_assign_by_effective_perm(world: World, op: tuple) -> bool:
-    """Would guardian's ``bulk_assign_perm`` go by something other than the
-    stored grants here? (``bulk-grant-by-stored-rows``)"""
-    parts = _parts(op)
-    if parts is None or parts[0] != "bulk_assign_perm":
-        return False
-    _, perm, ident, target = parts
-    if ident[0] not in ("u", "anon"):
-        return False  # for a group, effective and stored are the same thing
-    from parity.harness import ops
-    from parity.harness.sides import GUARDIAN
-
-    index = 0 if ident[0] == "anon" else ident[1]
-    record = world.users[index % len(world.users)]
-    if record["is_superuser"] or not record["is_active"]:
-        return True
-    if _foreign_permission(perm, target):
-        return False
-    codename = ops.perm_codename(perm)
-    try:
-        objects = list(ops.target_arg(world, target))
-    except ops.Skip:
-        return False
-    user = world.user(index)
-    for obj in objects:
-        if getattr(obj, "pk", None) is None:
-            return False
-        if codename in set(GUARDIAN.shortcuts.get_group_perms(user, obj)):
-            return True
-    return False
-
-
 def steer_around(world: World, op: tuple) -> str | None:
     """The slug of the documented divergence ``op`` would run into, if any."""
     if op[0] == "mixin":
@@ -372,19 +303,15 @@ def guardian_cannot_answer(
 ) -> str | None:
     """The slug of the documented way django-guardian failed here, if it did.
 
-    ``mixed-storage-several-perms``: ``TypeError`` for a model with one
-    direct and one generic table. ``uuid-keys-in-shared-generic-table``:
-    ``DataError`` on PostgreSQL for a UUID-keyed model in the generic tables.
-    The caller then checks Walls against the reference instead.
+    ``uuid-keys-in-shared-generic-table``: ``DataError`` on PostgreSQL for a
+    UUID-keyed model in the generic tables. The caller then checks Walls
+    against the reference instead.
     """
     from django.db import connection
 
     if probe[0] not in ("gofu", "gofg"):
         return None
     infos = [MODELS[key] for key in _probe_models(probe)]
-    if guardian_answer == ("raises", "TypeError"):
-        if any(info.user_storage != info.group_storage for info in infos):
-            return "mixed-storage-several-perms"
     if guardian_answer == ("raises", "DataError") and connection.vendor == "postgresql":
         if any(
             info.pk_kind == "uuid"
@@ -393,22 +320,3 @@ def guardian_cannot_answer(
         ):
             return "uuid-keys-in-shared-generic-table"
     return None
-
-
-def anonymous_row_missing_no_object(
-    world: World, probe: tuple, theirs: Any, ours: Any
-) -> bool:
-    """guardian failing to find the anonymous user for a check that has no
-    object to check. (``anonymous-row-missing-no-object``)"""
-    if probe[0] != "backend" or probe[1] != ("anon",):
-        return False
-    if probe[2] not in (("none",), ("nonmodel",)) or world.user_alive(0):
-        return False
-    if not (isinstance(theirs, dict) and isinstance(ours, dict)):
-        return False
-    missing = ("raises", "DoesNotExist")
-    return (
-        missing in theirs.values()
-        and all(answer in (False, []) for answer in ours.values())
-        and all(theirs[name] in (missing, ours[name]) for name in theirs)
-    )

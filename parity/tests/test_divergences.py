@@ -59,71 +59,103 @@ def test_the_catalogue_is_documented():
     assert len({d.slug for d in divergences.CATALOGUE}) == len(divergences.CATALOGUE)
 
 
-# ------------------------------------------------ bulk-grant-by-stored-rows
-class TestBulkGrantGoesByStoredRows:
-    def test_a_group_grant_is_no_reason_to_skip_the_user(self, user, group):
+# ------------------------------------------- settled by django-guardian 3.5.4
+class TestSettledByGuardian354:
+    """Differences that were on the list until django-guardian 3.5.4 changed
+    its side. They are held to agreement now: if either library drifts back,
+    these fail."""
+
+    def test_a_bulk_grant_is_not_skipped_because_a_group_grants_it(self, user, group):
         folder = app.Folder.objects.create()
         for lib in (g, w):
             lib.assign_perm("view_folder", group, folder)
             created = lib.assign_perm(
                 "view_folder", fresh(user), app.Folder.objects.all()
             )
-            assert len(created) == (0 if lib is g else 1)
-
+            assert len(created) == 1, lib
         user.groups.remove(group)
-        # guardian stored nothing for the user: leaving the group ends the access.
-        assert g.get_perms(fresh(user), folder) == []
-        assert w.get_perms(fresh(user), folder) == ["view_folder"]
+        for lib in (g, w):
+            assert lib.get_perms(fresh(user), folder) == ["view_folder"], lib
 
-    def test_a_superuser_gets_real_grants(self, user):
+    def test_a_bulk_grant_to_a_superuser_is_stored(self, user):
         User.objects.filter(pk=user.pk).update(is_superuser=True)
         case = app.Case.objects.create()
-        assert g.assign_perm("view_case", fresh(user), [case]) == []
-        assert len(w.assign_perm("view_case", fresh(user), [case])) == 1
-
+        for lib in (g, w):
+            assert len(lib.assign_perm("view_case", fresh(user), [case])) == 1, lib
         User.objects.filter(pk=user.pk).update(is_superuser=False)
-        assert g.get_perms(fresh(user), case) == []
-        assert w.get_perms(fresh(user), case) == ["view_case"]
+        for lib in (g, w):
+            assert lib.get_perms(fresh(user), case) == ["view_case"], lib
 
-    def test_an_inactive_user_with_a_grant_does_not_break_the_call(self, user):
+    def test_a_bulk_grant_to_an_inactive_user_skips_what_is_there(self, user):
         folders = [app.Folder.objects.create(), app.Folder.objects.create()]
         for lib in (g, w):
             lib.assign_perm("view_folder", user, folders[0])
         User.objects.filter(pk=user.pk).update(is_active=False)
+        for lib in (g, w):
+            created = lib.assign_perm("view_folder", fresh(user), folders)
+            assert [str(row.object_pk) for row in created] == [str(folders[1].pk)]
 
-        with pytest.raises(IntegrityError), transaction.atomic():
-            g.assign_perm("view_folder", fresh(user), folders)
-        created = w.assign_perm("view_folder", fresh(user), folders)
-        assert [row.object_pk for row in created] == [str(folders[1].pk)]
+    def test_mixed_storage_is_queried_for_several_permissions(self, user, group):
+        hybrid = app.Hybrid.objects.create()
+        for lib in (g, w):
+            lib.assign_perm("view_hybrid", user, hybrid)  # direct table, integer key
+            lib.assign_perm("change_hybrid", group, hybrid)  # generic table, text key
+        perms = ["view_hybrid", "change_hybrid"]
+        for lib in (g, w):
+            assert list(lib.get_objects_for_user(fresh(user), perms, app.Hybrid)) == [
+                hybrid
+            ], lib
 
-    def test_the_harness_recognises_exactly_these_cases(self, user, group):
-        spec = WorldSpec(models=("folder",), users=1, groups=1, objects=2)
-        world = World.build(spec)
-        bulk = ("assign", ("s", "view_folder"), ("u", 1), ("oall", "folder"))
-        assert not divergences.bulk_assign_by_effective_perm(world, bulk)
-        # A group grant alone changes nothing until the user is a member.
-        g.assign_perm("view_folder", world.group(0), world.obj("folder", 0))
-        assert not divergences.bulk_assign_by_effective_perm(world, bulk)
-        world.user(1).groups.add(world.group(0))
-        assert divergences.bulk_assign_by_effective_perm(world, bulk)
-        # For a group, effective and stored are the same thing.
-        to_group = ("assign", ("s", "view_folder"), ("g", 0), ("oall", "folder"))
-        assert not divergences.bulk_assign_by_effective_perm(world, to_group)
+    def test_without_an_anonymous_user_row_visitors_hold_nothing(self):
+        case = app.Case.objects.create()
+        row = users_named("AnonymousUser").get()
+        for lib in (g, w):
+            lib.assign_perm("view_case", row, case)
+        users_named("AnonymousUser").delete()
+        visitor = AnonymousUser()
+        for side in (GUARDIAN, WALLS):
+            backend = side.backends.ObjectPermissionBackend()
+            assert backend.has_perm(visitor, "parityapp.view_case") is False
+            assert backend.has_perm(visitor, "parityapp.view_case", case) is False
+            assert backend.get_all_permissions(visitor, case) == set()
+            assert side.shortcuts.get_perms(visitor, case) == []
+            found = side.shortcuts.get_objects_for_user(visitor, "view_case", app.Case)
+            assert list(found) == []
+            # Granting to a visitor still needs the row to grant to.
+            with pytest.raises(User.DoesNotExist):
+                side.shortcuts.assign_perm("view_case", visitor, case)
 
-    def test_with_the_guardian_side_spelled_out_the_two_agree_afterwards(self):
-        spec = WorldSpec(models=("folder",), users=1, groups=1, objects=2)
-        history = [
-            ("member", 1, 0, True),
-            ("assign", ("s", "view_folder"), ("g", 0), ("o", "folder", 0)),
-            ("assign", ("s", "view_folder"), ("u", 1), ("oall", "folder")),
-            ("member", 1, 0, False),
-            ("flag", 1, "is_superuser", True),
-            ("assign", ("s", "change_folder"), ("u", 1), ("ol", "folder", (0, 1))),
-            ("flag", 1, "is_superuser", False),
-        ]
-        from parity.harness.probes import full_battery
+    def test_inactive_users_are_listed_nothing(self, user, group):
+        case = app.Case.objects.create()
+        for lib in (g, w):
+            lib.assign_perm("view_case", user, case)
+            lib.assign_perm("change_case", group, case)
+        for flags in ({"is_active": False}, {"is_active": False, "is_superuser": True}):
+            User.objects.filter(pk=user.pk).update(**flags)
+            for lib in (g, w):
+                for perms, options in (
+                    ("view_case", {}),
+                    (["view_case", "change_case"], {"any_perm": True}),
+                    ([], {}),
+                    ("view_case", {"with_superuser": False}),
+                ):
+                    found = lib.get_objects_for_user(
+                        fresh(user), perms, app.Case, **options
+                    )
+                    assert list(found) == [], (lib, flags, perms, options)
 
-        assert engine.run(spec, history, final_probes=full_battery(spec)) is None
+    def test_a_shared_codename_counts_for_its_own_model_only(self, user):
+        # Case and Folder both have a permission called "share".
+        case, folder = app.Case.objects.create(), app.Folder.objects.create()
+        user.user_permissions.add(
+            Permission.objects.get(codename="share", content_type__model="folder")
+        )
+        for lib in (g, w):
+            assert list(lib.get_objects_for_user(fresh(user), "share", app.Case)) == []
+            assert list(lib.get_objects_for_user(fresh(user), "share", app.Folder)) == [
+                folder
+            ]
+        assert case.pk  # exists, and stays unlisted
 
 
 # ----------------------------------------- bulk-grant-validates-permission
@@ -238,71 +270,65 @@ class TestObjPermMixinsUseTheDirectTable:
             ]
 
 
-# ----------------------------------------- anonymous-row-missing-no-object
-def test_a_check_without_an_object_does_not_need_the_anonymous_row(
-    django_assert_num_queries,
-):
-    users_named("AnonymousUser").delete()
-    guardian_backend = GUARDIAN.backends.ObjectPermissionBackend()
+def test_a_check_without_an_object_costs_no_query(django_assert_num_queries):
+    """Not a difference in the answer any more (both say no), only in the
+    work: django-guardian looks the anonymous user up first."""
+    visitor = AnonymousUser()
     walls_backend = WALLS.backends.ObjectPermissionBackend()
-    with pytest.raises(User.DoesNotExist):
-        guardian_backend.has_perm(AnonymousUser(), "parityapp.view_case")
     with django_assert_num_queries(0):
-        assert walls_backend.has_perm(AnonymousUser(), "parityapp.view_case") is False
-        assert walls_backend.get_all_permissions(AnonymousUser()) == set()
-    # With an object the row is needed, and both say so.
-    case = app.Case.objects.create()
-    for backend in (guardian_backend, walls_backend):
-        with pytest.raises(User.DoesNotExist):
-            backend.has_perm(AnonymousUser(), "parityapp.view_case", case)
+        assert walls_backend.has_perm(visitor, "parityapp.view_case") is False
+        assert walls_backend.get_all_permissions(visitor) == set()
+    guardian_backend = GUARDIAN.backends.ObjectPermissionBackend()
+    with django_assert_num_queries(1):
+        assert guardian_backend.has_perm(visitor, "parityapp.view_case") is False
 
 
-# --------------------------------------------- mixed-storage-several-perms
-def test_mixed_storage_can_be_queried_for_several_permissions(user, group):
-    hybrid = app.Hybrid.objects.create()
-    for lib in (g, w):
-        lib.assign_perm("view_hybrid", user, hybrid)  # direct table, integer key
-        lib.assign_perm("change_hybrid", group, hybrid)  # generic table, text key
-    perms = ["view_hybrid", "change_hybrid"]
-    with pytest.raises(TypeError):
-        g.get_objects_for_user(fresh(user), perms, app.Hybrid)
-    assert list(w.get_objects_for_user(fresh(user), perms, app.Hybrid)) == [hybrid]
-    # One permission at a time guardian can answer, and the two agree.
-    for perm in perms:
-        assert list(g.get_objects_for_user(fresh(user), perm, app.Hybrid)) == [hybrid]
-        assert list(w.get_objects_for_user(fresh(user), perm, app.Hybrid)) == [hybrid]
-
-
+# ------------------------------------------------- the reference stands in
 def test_where_guardian_cannot_answer_the_reference_still_catches_a_wrong_answer():
-    spec = WorldSpec(models=("hybrid",), users=1, groups=1, objects=2)
+    """django-guardian is made to fail here (as it does on PostgreSQL for
+    UUID keys), so that this runs on every database."""
+    from unittest import mock
+
+    import guardian.shortcuts
+
+    import walls.shortcuts
+
+    spec = WorldSpec(models=("doc",), users=1, groups=1, objects=2)
     ops = [
         ("member", 1, 0, True),
-        ("assign", ("s", "view_hybrid"), ("u", 1), ("o", "hybrid", 0)),
-        ("assign", ("s", "change_hybrid"), ("g", 0), ("o", "hybrid", 0)),
-        ("assign", ("s", "view_hybrid"), ("u", 1), ("o", "hybrid", 1)),
+        ("assign", ("s", "view_doc"), ("u", 1), ("o", "doc", 0)),
+        ("assign", ("s", "change_doc"), ("g", 0), ("o", "doc", 0)),
+        ("assign", ("s", "view_doc"), ("u", 1), ("o", "doc", 1)),
     ]
     probe = (
         "gofu",
         ("u", 1),
-        ("many", ("view_hybrid", "change_hybrid")),
-        ("model", "hybrid"),
+        ("many", ("view_doc", "change_doc")),
+        ("model", "doc"),
         (True, False, True, True),
         "keys",
     )
     assert engine.run(spec, ops, final_probes=[probe]) is None
-    from unittest import mock
 
-    import walls.shortcuts
+    def refuse(*args, **kwargs):
+        raise TypeError("cannot answer")
 
     real = walls.shortcuts.get_objects_for_user
-    with mock.patch.object(
-        walls.shortcuts,
-        "get_objects_for_user",
-        lambda user, perms, klass=None, **kw: real(
-            user, perms, klass, **{**kw, "any_perm": True}
-        ),
-    ):
-        failure = engine.run(spec, ops, final_probes=[probe])
+    guardian_fails = (
+        mock.patch.object(guardian.shortcuts, "get_objects_for_user", refuse),
+        mock.patch.object(divergences, "guardian_cannot_answer", lambda *a: "made up"),
+    )
+    with guardian_fails[0], guardian_fails[1]:
+        # Walls is right: the reference agrees and nothing is reported.
+        assert engine.run(spec, ops, final_probes=[probe]) is None
+        with mock.patch.object(
+            walls.shortcuts,
+            "get_objects_for_user",
+            lambda user, perms, klass=None, **kw: real(
+                user, perms, klass, **{**kw, "any_perm": True}
+            ),
+        ):
+            failure = engine.run(spec, ops, final_probes=[probe])
     assert failure is not None and "the reference says" in failure.report()
 
 
@@ -431,21 +457,3 @@ def test_steering_is_limited_to_the_documented_cases():
     assert not steer(world, ("assign", ("s", "view_case"), ("u", 1), ("new", "case")))
     slugs = {d.slug for d in divergences.CATALOGUE}
     assert steer(world, ("assign", foreign, ("ul", (1,)), case)) in slugs
-
-
-def test_excused_probe_answers_are_narrow():
-    world = World.build(WorldSpec(models=("case",), users=1, groups=0, objects=1))
-    probe = ("backend", ("anon",), ("none",))
-    assert compare(world, probe) is None
-    world.delete_user(0)
-    assert compare(world, probe) is None  # excused: guardian raises, Walls says no
-    excused = divergences.anonymous_row_missing_no_object
-    raises = {"has_perm": ("raises", "DoesNotExist")}
-    assert excused(world, probe, raises, {"has_perm": False})
-    assert not excused(world, probe, raises, {"has_perm": True})
-    assert not excused(
-        world, ("backend", ("u", 1), ("none",)), raises, {"has_perm": False}
-    )
-    assert not excused(
-        world, ("backend", ("anon",), ("o", "case", 0)), raises, {"has_perm": False}
-    )

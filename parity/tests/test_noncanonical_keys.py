@@ -280,6 +280,9 @@ UNPARSABLE = [
     ("folder", ""),
     ("doc", "abc"),
     ("doc", UUID[:-1]),
+    # An integer, but not one the column can hold.
+    ("folder", "9" * 30),
+    ("folder", str(2**63)),
 ]
 
 
@@ -296,9 +299,14 @@ def test_orphan_cleanup_removes_a_key_that_cannot_be_parsed(key, object_pk):
         side.shortcuts.assign_perm(view, world.user(1), world.obj(key, 2))
     world.delete_obj(key, 2)
 
-    with pytest.raises((ValueError, Exception)) as raised, transaction.atomic():
+    with pytest.raises(Exception) as raised, transaction.atomic():
         GUARDIAN.utils.clean_orphan_obj_perms()
-    assert type(raised.value).__name__ in ("ValueError", "ValidationError")
+    assert type(raised.value).__name__ in (
+        "ValueError",
+        "ValidationError",
+        "OverflowError",  # SQLite, for an integer out of range
+        "DataError",  # PostgreSQL, for the same
+    )
     assert (
         len(stored_rows(GUARDIAN, world)) == 4
     )  # the run stopped: nothing was removed
@@ -312,7 +320,7 @@ def test_orphan_cleanup_agrees_on_keys_that_parse():
     parsed value, find it, and keep the row."""
     world = build()
     number = world.pk("folder", 0)
-    for object_pk in (f"0{number}", f" {number}", "9" * 30, str(2**63), "-1"):
+    for object_pk in (f"0{number}", f" {number}", "-1", "987654321"):
         plant(world, "folder", object_pk)
     counts = [side.utils.clean_orphan_obj_perms() for side in SIDES]
     assert counts[0] == counts[1] > 0

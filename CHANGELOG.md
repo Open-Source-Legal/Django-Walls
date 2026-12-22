@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Follows django-guardian 3.5.4, which changed some answers. The parity suite
+now runs against 3.5.4 and holds Walls to it.
+
+Changed, as in django-guardian 3.5.4:
+
+- `get_objects_for_user` returns nothing for an inactive user, superusers
+  included. Every check (`has_perm`, the checker, the backend) already denied
+  them; a list no longer shows what a check refuses. django-guardian's
+  `GUARDIAN_LEGACY_INACTIVE_USER_OBJECTS`, which restores the old answer, is
+  not supported.
+- Without an anonymous user row (it is missing, or `ANONYMOUS_USER_NAME` is
+  `None`), anonymous visitors hold nothing: the backend, the checker,
+  `get_perms` and `get_objects_for_user` answer "no" or an empty result
+  instead of raising `User.DoesNotExist`. A missing row is logged once.
+  `walls.utils.get_anonymous_user_or_none` is the lookup behind it.
+- `get_objects_for_user(AnonymousUser(), ...)` goes by the anonymous user
+  row throughout: an inactive row gets nothing, a superuser row everything.
+- A model-level permission counts in `get_objects_for_user` only for the
+  model it belongs to. A user holding `app.share` for one model no longer
+  gets every object of another model of the app that has a permission with
+  the same codename.
+
+Three entries leave the README's "Differences from django-guardian", because
+guardian now does what Walls did: bulk grants go by the stored grants, models
+with one direct and one generic table can be queried for several
+permissions, and a check without an object does not fail for want of an
+anonymous user.
+
 ## 0.2.0 (2026-12-22)
 
 A guardian-parity suite (`parity/`) now runs django-guardian and Walls side

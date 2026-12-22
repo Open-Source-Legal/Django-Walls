@@ -50,7 +50,7 @@ parity = [
     "pytest-django>=4.8",
     "pytest-xdist>=3.5",
     "hypothesis>=6.100",
-    "django-guardian==3.5.3",
+    "django-guardian==3.5.4",
 ]
 
 [tool.setuptools.dynamic]

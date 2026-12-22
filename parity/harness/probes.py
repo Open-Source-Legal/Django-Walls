@@ -505,8 +505,6 @@ def compare(world: World, probe: Probe) -> Disagreement | None:
         return _compare_lists(world, probe, theirs, ours)
     if theirs == ours:
         return None
-    if divergences.anonymous_row_missing_no_object(world, probe, theirs, ours):
-        return None
     return Disagreement(probe, theirs, ours)
 
 

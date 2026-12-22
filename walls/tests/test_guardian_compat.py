@@ -29,7 +29,7 @@ from walls.shortcuts import (
     remove_perms,
     set_perms,
 )
-from walls.testapp.models import Matter, MatterUserGrant, Memo, Note, Tag
+from walls.testapp.models import Artifact, Matter, MatterUserGrant, Memo, Note, Tag
 from walls.tests.base import WallsTestCase, make_user, permission
 from walls.utils import clean_orphan_obj_perms
 
@@ -448,3 +448,217 @@ class OrphanCleanupBatchingTests(WallsTestCase):
             list(UserObjectPermission.objects.values_list("object_pk", flat=True)),
             [str(memo.pk)],
         )
+
+
+class InactiveUsersAreListedNothingTests(WallsTestCase):
+    """``get_objects_for_user`` must not show what every check refuses
+    (django-guardian 3.5.4)."""
+
+    def setUp(self):
+        super().setUp()
+        assign_perm("view_matter", self.associate, self.acme)
+        assign_perm("change_matter", self.team, self.acme)
+        assign_perm("view_note", self.associate, self.acme_note)
+        self.associate.groups.add(self.team)
+        self.associate.user_permissions.add(permission("view_tag"))
+
+    def listed(self, **flags):
+        User.objects.filter(pk=self.associate.pk).update(**flags)
+        user = reloaded(self.associate)
+        return [
+            list(get_objects_for_user(user, "view_matter", Matter)),
+            list(get_objects_for_user(user, ["view_matter", "change_matter"], Matter)),
+            list(
+                get_objects_for_user(user, ["view_matter", "x"], Matter, any_perm=True)
+            ),
+            list(get_objects_for_user(user, [], Matter)),
+            list(get_objects_for_user(user, "view_note", Note)),
+            list(get_objects_for_user(user, "view_tag", Tag)),
+            list(
+                get_objects_for_user(user, "view_matter", Matter, with_superuser=False)
+            ),
+            list(get_objects_for_user(user, "view_matter", Matter.objects)),
+        ]
+
+    def test_an_active_user_is_listed_what_was_granted(self):
+        found = self.listed(is_active=True)
+        self.assertEqual(found[0], [self.acme])
+        self.assertEqual(found[4], [self.acme_note])
+        self.assertEqual(found[5], [self.tag])
+        self.assertTrue(all(found))
+
+    def test_an_inactive_user_is_listed_nothing(self):
+        self.assertEqual(self.listed(is_active=False), [[]] * 8)
+
+    def test_nor_is_an_inactive_superuser(self):
+        self.assertEqual(self.listed(is_active=False, is_superuser=True), [[]] * 8)
+
+    def test_it_costs_no_query(self):
+        User.objects.filter(pk=self.associate.pk).update(is_active=False)
+        user = reloaded(self.associate)
+        ContentType.objects.get_for_model(Matter)
+        with self.assertNumQueries(0):
+            found = get_objects_for_user(user, "view_matter", Matter)
+            self.assertEqual(list(found), [])
+        self.assertIsInstance(found, QuerySet)
+
+
+class MissingAnonymousUserTests(WallsTestCase):
+    """Without a row to stand in for them, anonymous visitors are nobody:
+    they hold nothing, and nothing fails (django-guardian 3.5.4)."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth.models import AnonymousUser
+
+        from walls import utils
+
+        self.visitor = AnonymousUser()
+        self.row = utils.get_anonymous_user()
+        assign_perm("view_matter", self.row, self.acme)
+        utils._warn_missing_anonymous_user.cache_clear()
+
+    def answers(self):
+        from walls.backends import ObjectPermissionBackend
+
+        backend = ObjectPermissionBackend()
+        checker = ObjectPermissionChecker(self.visitor)
+        return {
+            "has_perm": backend.has_perm(
+                self.visitor, "walls_testapp.view_matter", self.acme
+            ),
+            "all": backend.get_all_permissions(self.visitor, self.acme),
+            "group": backend.get_group_permissions(self.visitor, self.acme),
+            "checker": checker.has_perm("view_matter", self.acme),
+            "get_perms": get_perms(self.visitor, self.acme),
+            "user_perms": list(checker.get_user_perms(self.acme)),
+            "group_perms": list(checker.get_group_perms(self.acme)),
+            "prefetch": bool(checker.prefetch_perms([self.acme])),
+            "listed": list(get_objects_for_user(self.visitor, "view_matter", Matter)),
+            "any": list(get_objects_for_user(self.visitor, [], Matter)),
+        }
+
+    NOTHING = {
+        "has_perm": False,
+        "all": set(),
+        "group": set(),
+        "checker": False,
+        "get_perms": [],
+        "user_perms": [],
+        "group_perms": [],
+        "prefetch": False,
+        "listed": [],
+        "any": [],
+    }
+
+    def test_with_the_row_a_visitor_holds_what_it_was_granted(self):
+        answers = self.answers()
+        self.assertTrue(answers["has_perm"] and answers["checker"])
+        self.assertEqual(answers["listed"], [self.acme])
+
+    def test_without_the_row_a_visitor_holds_nothing(self):
+        self.row.delete()
+        with self.assertLogs("walls.utils", "WARNING") as logs:
+            self.assertEqual(self.answers(), self.NOTHING)
+        # Said once, not on every request.
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("does not exist", logs.output[0])
+
+    @override_settings(ANONYMOUS_USER_NAME=None)
+    def test_with_support_switched_off_a_visitor_holds_nothing(self):
+        ContentType.objects.get_for_model(Matter)
+        with self.assertNumQueries(0):
+            self.assertEqual(self.answers(), self.NOTHING)
+
+    def test_a_grant_still_needs_somebody_to_grant_to(self):
+        self.row.delete()
+        with self.assertRaises(User.DoesNotExist):
+            assign_perm("view_matter", self.visitor, self.acme)
+
+    def test_the_row_decides_what_a_visitor_is(self):
+        # Inactive: nothing, like any inactive user.
+        User.objects.filter(pk=self.row.pk).update(is_active=False)
+        self.assertEqual(self.answers(), self.NOTHING)
+        # A superuser row: everything, as for any superuser.
+        User.objects.filter(pk=self.row.pk).update(is_active=True, is_superuser=True)
+        found = get_objects_for_user(self.visitor, "change_matter", Matter)
+        self.assertEqual(set(found), {self.acme, self.merger})
+
+    def test_walls_apply_to_the_row(self):
+        barriers.screen("Not for visitors", [self.row], [self.acme])
+        self.assertEqual(
+            list(get_objects_for_user(self.visitor, "view_matter", Matter)), []
+        )
+
+
+class SharedCodenameTests(WallsTestCase):
+    """A model-level permission counts for the model it belongs to, not for
+    another model of the app with the same codename (django-guardian 3.5.4)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # Artifacts get a permission that is called like one of Matter's.
+        cls.namesake = Permission.objects.create(
+            codename="review_matter",
+            name="Can review the matter of an artifact",
+            content_type=ContentType.objects.get_for_model(Artifact),
+        )
+        cls.own = permission("view_artifact")
+        # ``permission("review_matter")`` would now find two.
+        cls.review_matter = Permission.objects.get(
+            codename="review_matter",
+            content_type=ContentType.objects.get_for_model(Matter),
+        )
+
+    def listed(self, perms, model, **options):
+        user = reloaded(self.associate)
+        return set(get_objects_for_user(user, perms, model, **options))
+
+    def test_held_for_the_other_model_it_does_not_count(self):
+        self.associate.user_permissions.add(self.namesake)
+        # Django itself cannot tell the two apart...
+        self.assertTrue(
+            reloaded(self.associate).has_perm("walls_testapp.review_matter")
+        )
+        # ...but the list of matters is not opened by an artifact permission.
+        self.assertEqual(self.listed("review_matter", Matter), set())
+        self.assertEqual(
+            self.listed(["review_matter", "view_matter"], Matter, any_perm=True), set()
+        )
+        self.assertEqual(
+            self.listed("review_matter", Artifact), set(Artifact.objects.all())
+        )
+
+    def test_held_for_this_model_it_counts(self):
+        self.associate.user_permissions.add(self.review_matter)
+        self.assertEqual(self.listed("review_matter", Matter), {self.acme, self.merger})
+        self.assertEqual(self.listed("review_matter", Artifact), set())
+
+    def test_through_a_group(self):
+        self.partner.groups.add(self.team)
+        self.team.permissions.add(self.namesake)
+        user = reloaded(self.partner)
+        self.assertEqual(
+            set(get_objects_for_user(user, "review_matter", Matter)), set()
+        )
+        self.team.permissions.add(self.review_matter)
+        user = reloaded(self.partner)
+        self.assertEqual(
+            set(get_objects_for_user(user, "review_matter", Matter)),
+            {self.acme, self.merger},
+        )
+
+    def test_an_object_grant_still_counts(self):
+        self.associate.user_permissions.add(self.namesake)
+        assign_perm("review_matter", self.associate, self.acme)
+        self.assertEqual(self.listed("review_matter", Matter), {self.acme})
+
+    def test_a_codename_of_one_model_needs_no_second_look(self):
+        self.associate.user_permissions.add(self.own)
+        list(get_objects_for_user(self.partner, "view_artifact", Artifact))  # warm
+        user = reloaded(self.associate)
+        user.has_perm("walls_testapp.view_artifact")  # Django's own cache
+        with self.assertNumQueries(2):  # is the codename shared? then the list
+            found = list(get_objects_for_user(user, "view_artifact", Artifact))
+        self.assertEqual(len(found), Artifact.objects.count())

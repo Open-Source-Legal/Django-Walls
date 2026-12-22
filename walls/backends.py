@@ -9,11 +9,10 @@ from django.db import models
 from django.db.models import Model
 from django.http import HttpRequest
 
-from walls.conf import settings as walls_settings
 from walls.core import ObjectPermissionChecker
 from walls.ctypes import get_content_type
 from walls.exceptions import WrongAppError
-from walls.utils import get_anonymous_user
+from walls.utils import get_anonymous_user_or_none
 
 
 def check_object_support(obj: Any) -> bool:
@@ -22,11 +21,16 @@ def check_object_support(obj: Any) -> bool:
 
 
 def check_user_support(user_obj: Any) -> tuple[bool, Any]:
-    """Map an anonymous visitor to the anonymous user row, if enabled."""
+    """Map an anonymous visitor to the anonymous user row.
+
+    Without one (support switched off, or the row is missing) an anonymous
+    visitor holds nothing.
+    """
     if not user_obj.is_authenticated:
-        if walls_settings.ANONYMOUS_USER_NAME is None:
+        anonymous = get_anonymous_user_or_none()
+        if anonymous is None:
             return False, user_obj
-        user_obj = get_anonymous_user()
+        user_obj = anonymous
     return True, user_obj
 
 

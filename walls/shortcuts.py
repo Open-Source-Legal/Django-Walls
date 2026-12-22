@@ -29,7 +29,7 @@ from walls.exceptions import (
     WrongAppError,
 )
 from walls.utils import (
-    get_anonymous_user,
+    get_anonymous_user_or_none,
     get_group_model,
     get_group_obj_perms_model,
     get_identity,
@@ -510,6 +510,44 @@ def _granted_q(
     return Q(pk__in=keys)
 
 
+def _model_level_perms(
+    user: Any, ctype: Any, model: type[Model], codenames: Iterable[str]
+) -> set[str]:
+    """The codenames ``user`` holds as model-level permissions of ``model``.
+
+    ``user.has_perm`` only knows ``app_label.codename``. A codename that
+    another model of the app has too therefore counts only if the user,
+    directly or through a group, holds it for *this* model.
+    """
+    held = {code for code in codenames if user.has_perm(f"{ctype.app_label}.{code}")}
+    if not held:
+        return held
+    # The model's own content type as well: Django stores a proxy's
+    # permissions on the proxy.
+    of_model = Q(content_type=ctype) | Q(
+        content_type__app_label=model._meta.app_label,
+        content_type__model=model._meta.model_name,
+    )
+    shared = set(
+        Permission.objects.filter(
+            content_type__app_label=ctype.app_label, codename__in=held
+        )
+        .exclude(of_model)
+        .values_list("codename", flat=True)
+    )
+    if not shared:
+        return held
+    really_held = set(
+        Permission.objects.filter(of_model, codename__in=shared)
+        .filter(
+            Q(pk__in=user.user_permissions.values("pk"))
+            | Q(group__in=user.groups.all())
+        )
+        .values_list("codename", flat=True)
+    )
+    return held - (shared - really_held)
+
+
 def get_objects_for_user(
     user: Any,
     perms: str | list[str],
@@ -537,8 +575,21 @@ def get_objects_for_user(
     ctype, codenames = _compute_codenames_and_ctype(perms)
     ctype, queryset = _compute_queryset(ctype, klass)
     target = queryset.model
-    walled_for = user
     ordered = sorted(codenames)
+
+    # Anonymous visitors are the anonymous user row. Without one (support
+    # switched off, or the row is missing) they are nobody and get nothing.
+    if user.is_anonymous:
+        user = get_anonymous_user_or_none()
+        if user is None:
+            return queryset.none()
+    # Inactive users get nothing, superusers included: every check
+    # (``has_perm``, the checker, the backend) denies them, and a list must
+    # not show what a check refuses. Looked at after the anonymous lookup,
+    # because ``AnonymousUser.is_active`` is always false.
+    if not user.is_active:
+        return queryset.none()
+    walled_for = user
 
     def unwalled(rows: QuerySet, names: Iterable[str]) -> QuerySet:
         """Apply walls to rows the user fully qualifies for."""
@@ -558,14 +609,10 @@ def get_objects_for_user(
 
     if with_superuser and user.is_superuser:
         return unwalled(queryset, ordered)
-    if user.is_anonymous:
-        user = get_anonymous_user()
 
     global_perms: set[str] = set()
     if accept_global_perms and with_superuser:
-        global_perms = {
-            code for code in ordered if user.has_perm(f"{ctype.app_label}.{code}")
-        }
+        global_perms = _model_level_perms(user, ctype, target, ordered)
         if global_perms and (any_perm or global_perms == codenames):
             return unwalled(queryset, ordered if not any_perm else sorted(global_perms))
 
