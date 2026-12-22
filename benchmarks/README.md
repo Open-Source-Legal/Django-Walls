@@ -24,3 +24,21 @@ Method:
 Query counts are exact and repeatable. Timings depend on the machine and on
 the round-trip time to the database; on a networked database the difference
 in round trips matters more than it does on localhost.
+
+## The wall filter
+
+`wall_filter.py` measures something else: what enforcing walls costs
+`get_objects_for_user` when no wall is defined. The filter that takes walled
+rows off a result finds nothing then, but it is still built and compiled, in
+Python, on every call.
+
+```bash
+python benchmarks/wall_filter.py
+```
+
+It needs only Django (SQLite in memory, the package's test app) and prints
+the median time to build, compile and run the query for one to four
+permissions, with enforcement on and off. The filter is built once per call:
+the "all of" rows should cost about the same whatever the number of
+permissions, and the "any of" rows should level off at two lookups (the
+user's grants and the groups').

@@ -425,17 +425,31 @@ def _compute_queryset(ctype: Any, klass: Any) -> tuple[Any, QuerySet]:
 
 
 def _granted_pks(
-    perm_model: Any, ctype: Any, target: type[Model], **filters: Any
+    perm_model: Any,
+    ctype: Any,
+    target: type[Model],
+    walled_for: Any = None,
+    **filters: Any,
 ) -> QuerySet:
     """Keys of ``target`` rows granted by ``perm_model`` rows matching ``filters``.
 
     The keys come back in the target's own key type, so the outer
-    ``pk IN (...)`` can use the primary-key index.
+    ``pk IN (...)`` can use the primary-key index. With ``walled_for``,
+    grants that a wall takes away from that user are left out, each judged
+    by its own permission.
     """
-    if perm_model.objects.is_generic():
+    generic = perm_model.objects.is_generic()
+    if generic:
         rows = perm_model.objects.filter(content_type=ctype, **filters)
+    else:
+        rows = perm_model.objects.filter(**filters)
+    if walled_for is not None:
+        rows = rows.filter(
+            ~barriers.grant_blocked(walled_for, target, ctype, generic=generic)
+        )
+    if generic:
         return barriers._pk_values(rows, target, ctype)
-    return perm_model.objects.filter(**filters).values("content_object_id")
+    return rows.values("content_object_id")
 
 
 def _granted_q(
@@ -445,10 +459,13 @@ def _granted_q(
     user: Any = None,
     group: Any = None,
     use_groups: bool = True,
+    walled_for: Any = None,
 ) -> Q:
     """Rows of ``target`` on which the identity holds one of ``permission_ids``.
 
-    ``permission_ids=None`` means "any permission at all".
+    ``permission_ids=None`` means "any permission at all". ``walled_for``
+    leaves out grants that a wall takes away from that user (see
+    :func:`walls.barriers.grant_blocked`).
     """
     if permission_ids is None:
         # Any permission *of this model*: a table can hold a grant of another
@@ -468,7 +485,12 @@ def _granted_q(
             )
         )
     keys = _granted_pks(
-        get_user_obj_perms_model(target), ctype, target, user=user, **scope
+        get_user_obj_perms_model(target),
+        ctype,
+        target,
+        walled_for=walled_for,
+        user=user,
+        **scope,
     )
     if use_groups:
         # One IN over a UNION ALL, not an OR of two INs: the database can then
@@ -479,6 +501,7 @@ def _granted_q(
                 get_group_obj_perms_model(target),
                 ctype,
                 target,
+                walled_for=walled_for,
                 group_id__in=user.groups.values("pk"),
                 **scope,
             ),
@@ -521,17 +544,17 @@ def get_objects_for_user(
         """Apply walls to rows the user fully qualifies for."""
         if not barriers.enforced_for(walled_for):
             return rows
-        names = list(names) or [None]  # type: ignore[list-item]
-        blocked = [barriers.blocked_q(walled_for, target, name) for name in names]
-        if any_perm:
+        names = list(names)
+        if any_perm and len(names) > 1:
             # Qualifying through any one permission that is not walled off.
             open_ = Q()
-            for q in blocked:
-                open_ |= ~q
+            for name in names:
+                open_ |= ~barriers.blocked_q(walled_for, target, name)
             return barriers.filter_under_slice(rows, open_)
-        for q in blocked:
-            rows = barriers.filter_under_slice(rows, ~q)
-        return rows
+        # Every permission is needed, so a wall against any one of them
+        # removes the row: one filter, however many permissions.
+        blocked = barriers.blocked_any_q(walled_for, target, names)
+        return barriers.filter_under_slice(rows, ~blocked)
 
     if with_superuser and user.is_superuser:
         return unwalled(queryset, ordered)
@@ -556,15 +579,25 @@ def get_objects_for_user(
         return unwalled(queryset.filter(allowed), [])
 
     if any_perm:
-        if not enforced:
+        # Walls can be looked up once per permission, or once per grant
+        # table (the user's, the groups') whatever the permissions.
+        tables = 2 if use_groups else 1
+        in_one_pass = len(needed) > tables and not barriers.has_cascades(target)
+        if not enforced or in_one_pass:
+            # One pass over the grants: those a wall takes away are left
+            # out, each judged by its own permission, and what remains
+            # qualifies the object.
             allowed = _granted_q(
                 target,
                 ctype,
                 [ids[code] for code in needed if code in ids],
                 user=user,
                 use_groups=use_groups,
+                walled_for=walled_for if enforced else None,
             )
             return queryset.filter(allowed)
+        # Few permissions, or a model that walls reach through a cascade:
+        # permission by permission.
         allowed = Q(pk__in=[])
         for code in needed:
             granted = _granted_q(

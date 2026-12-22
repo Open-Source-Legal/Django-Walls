@@ -135,16 +135,16 @@ def _end_of_text(connection: Any) -> str:
     return {"sqlite": r"\Z", "mysql": r"\z"}.get(connection.vendor, "$")
 
 
-def _pk_values(rows: QuerySet, model: type[models.Model], ctype: Any) -> QuerySet:
-    """``object_pk`` strings of ``rows`` converted to ``model``'s key type.
+def _key_expression(model: type[models.Model], ctype: Any, using: Any) -> Any:
+    """An expression that turns ``object_pk`` into ``model``'s key type.
+
+    ``None`` for a model whose key is compared as the text it is stored as.
 
     Generic tables hold keys of every model in one text column, and a
     database is free to evaluate a cast before the content-type filter, so a
     bare ``CAST(object_pk AS bigint)`` can fail on another model's UUID. The
     cast is therefore wrapped in ``CASE WHEN <right content type and
-    well-formed key>``. Converting this side (rather than casting the outer
-    primary key to text, as django-guardian does) keeps the outer query on
-    its primary-key index.
+    well-formed key>``.
 
     "Well-formed" means canonical: only the spelling ``str(obj.pk)`` produces
     is converted. Any other row yields ``NULL`` and matches nothing.
@@ -152,49 +152,58 @@ def _pk_values(rows: QuerySet, model: type[models.Model], ctype: Any) -> QuerySe
     pk: Any = model._meta.pk
     while isinstance(pk, models.ForeignKey):  # multi-table inheritance
         pk = pk.target_field
-    end = _end_of_text(connections[rows.db])
+    end = _end_of_text(connections[using])
 
     if isinstance(pk, models.IntegerField):
         as_integer = Cast("object_pk", BigIntegerField())
-        return rows.annotate(
-            _pk=Case(
-                When(
-                    content_type=ctype,
-                    object_pk__regex=_INTEGER_KEY + end,
-                    then=as_integer,
-                ),
-                # A 19-digit key is cast only if it is in range: compared as
-                # text, which orders equally long digit strings as numbers.
-                When(
-                    content_type=ctype,
-                    object_pk__regex=_INTEGER_KEY_19 + end,
-                    object_pk__lte=_BIGINT_MAX,
-                    then=as_integer,
-                ),
-                When(
-                    content_type=ctype,
-                    object_pk__regex=_NEGATIVE_KEY_19 + end,
-                    object_pk__lte=_BIGINT_MIN,
-                    then=as_integer,
-                ),
-                output_field=BigIntegerField(),
-            )
-        ).values("_pk")
+        return Case(
+            When(
+                content_type=ctype,
+                object_pk__regex=_INTEGER_KEY + end,
+                then=as_integer,
+            ),
+            # A 19-digit key is cast only if it is in range: compared as
+            # text, which orders equally long digit strings as numbers.
+            When(
+                content_type=ctype,
+                object_pk__regex=_INTEGER_KEY_19 + end,
+                object_pk__lte=_BIGINT_MAX,
+                then=as_integer,
+            ),
+            When(
+                content_type=ctype,
+                object_pk__regex=_NEGATIVE_KEY_19 + end,
+                object_pk__lte=_BIGINT_MIN,
+                then=as_integer,
+            ),
+            output_field=BigIntegerField(),
+        )
     if isinstance(pk, models.UUIDField):
-        if connections[rows.db].features.has_native_uuid_field:
+        if connections[using].features.has_native_uuid_field:
             as_key: Any = Cast("object_pk", models.UUIDField())
             key_field: Any = models.UUIDField()
         else:
             # Stored as 32 hexadecimal digits where there is no uuid type.
             as_key = Replace("object_pk", Value("-"), Value(""))
             key_field = CharField()
-        return rows.annotate(
-            _pk=Case(
-                When(content_type=ctype, object_pk__regex=_UUID_KEY + end, then=as_key),
-                output_field=key_field,
-            )
-        ).values("_pk")
-    return rows.values("object_pk")
+        return Case(
+            When(content_type=ctype, object_pk__regex=_UUID_KEY + end, then=as_key),
+            output_field=key_field,
+        )
+    return None
+
+
+def _pk_values(rows: QuerySet, model: type[models.Model], ctype: Any) -> QuerySet:
+    """``object_pk`` strings of ``rows`` converted to ``model``'s key type.
+
+    Converting this side (rather than casting the outer primary key to text,
+    as django-guardian does) keeps the outer query on its primary-key index.
+    See :func:`_key_expression` for which strings are converted.
+    """
+    key = _key_expression(model, ctype, rows.db)
+    if key is None:
+        return rows.values("object_pk")
+    return rows.annotate(_pk=key).values("_pk")
 
 
 # --------------------------------------------------------------------- walls
@@ -224,23 +233,25 @@ def applicable_walls(user: Any, at: Any = None) -> QuerySet:
 
 
 def _in_scope(
-    walls: QuerySet, model: type[models.Model], codename: str | None
+    walls: QuerySet, model: type[models.Model], *codenames: str | None
 ) -> QuerySet:
-    """Keep walls that block ``codename`` on ``model``.
+    """Keep walls that block at least one of ``codenames`` on ``model``.
 
-    A wall without listed permissions blocks everything. ``codename=None``
-    asks for those walls only.
+    A wall without listed permissions blocks everything. ``None`` (or no
+    codename at all) asks for those walls only, and so does a codename that
+    is not a permission of the model.
     """
     from walls.models import Wall
 
     scope = Wall.permissions.through.objects.filter(wall_id=OuterRef("pk"))
     unscoped = ~Exists(scope)
-    if codename is None:
+    named = [codename for codename in codenames if codename is not None]
+    ids = list(registry.permission_ids(get_content_type(model), named).values())
+    if not ids:
         return walls.filter(unscoped)
-    permission_id = registry.permission_id(get_content_type(model), codename)
-    if permission_id is None:
-        return walls.filter(unscoped)
-    return walls.filter(unscoped | Exists(scope.filter(permission_id=permission_id)))
+    if len(ids) == 1:
+        return walls.filter(unscoped | Exists(scope.filter(permission_id=ids[0])))
+    return walls.filter(unscoped | Exists(scope.filter(permission_id__in=ids)))
 
 
 def _reach_q(
@@ -274,6 +285,61 @@ def blocked_q(user: Any, model: type[models.Model], perm: Any = None) -> Q:
         return Q(pk__in=[])
     walls = _in_scope(applicable_walls(user), model, _codename(perm))
     return _reach_q(walls, model)
+
+
+def blocked_any_q(user: Any, model: type[models.Model], perms: Iterable[Any]) -> Q:
+    """``Q`` matching the rows ``user`` is walled off from for *at least one*
+    of ``perms``.
+
+    The same rows as ``blocked_q`` for each permission, OR-ed together, but
+    as one lookup of the walls however many permissions there are: a row is
+    behind a wall for one of the permissions exactly when it is behind a wall
+    that blocks one of them. With no permissions, only walls that block
+    everything count (``blocked_q(user, model)``).
+    """
+    if not enforced_for(user):
+        return Q(pk__in=[])
+    codenames = [_codename(perm) for perm in perms]
+    return _reach_q(_in_scope(applicable_walls(user), model, *codenames), model)
+
+
+def has_cascades(model: type[models.Model]) -> bool:
+    """Whether walls around other objects can reach rows of ``model``."""
+    return bool(cascades_for(model))
+
+
+def grant_blocked(
+    user: Any, model: type[models.Model], ctype: Any, *, generic: bool
+) -> Exists:
+    """For rows of an object-permission table: is ``user`` walled off from
+    the row's object for the row's permission?
+
+    Used as ``grants.filter(~grant_blocked(...))`` it leaves the grants a
+    wall does not take away, each judged by its own permission, with one
+    lookup of the walls for the whole table. That is what "any one of these
+    permissions will do" needs: an object qualifies through a permission
+    that is granted *and* not walled off.
+
+    Only walls that name the object itself are seen here. A model that walls
+    can reach through a cascade (:func:`has_cascades`) must be filtered with
+    :func:`blocked_q` instead.
+    """
+    from walls.models import WallObject
+
+    protected = WallObject.objects.filter(
+        wall__in=applicable_walls(user), content_type=ctype
+    ).filter(
+        # No listed permissions: the wall blocks everything.
+        Q(wall__permissions__isnull=True)
+        | Q(wall__permissions=OuterRef("permission_id"))
+    )
+    if generic:
+        # Text against text: both sides hold ``str(obj.pk)``.
+        return Exists(protected.filter(object_pk=OuterRef("object_pk")))
+    key = _key_expression(model, ctype, protected.db)
+    if key is None:
+        return Exists(protected.filter(object_pk=OuterRef("content_object_id")))
+    return Exists(protected.annotate(_pk=key).filter(_pk=OuterRef("content_object_id")))
 
 
 def filter_under_slice(queryset: QuerySet, condition: Q) -> QuerySet:
