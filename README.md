@@ -25,6 +25,7 @@ Requires Django 5.0 or newer and Python 3.10 or newer. Tested on Django 5.0,
 - [Performance](#performance)
 - [Settings](#settings)
 - [Differences from django-guardian](#differences-from-django-guardian)
+- [Verified against django-guardian](#verified-against-django-guardian)
 - [Running the tests](#running-the-tests)
 
 ## Install
@@ -340,13 +341,19 @@ Every `WALLS_<NAME>` setting falls back to `GUARDIAN_<NAME>`.
 
 ## Differences from django-guardian
 
-Behaviour is the same unless listed here.
+Behaviour is the same unless listed here. That sentence is tested: the
+[parity suite](#verified-against-django-guardian) runs both libraries side by
+side and fails on any disagreement that is not on this list.
+
+By design:
 
 - **Fewer queries.** Tests that assert an exact query count around grants or
   checks may need a lower number.
 - **Auto-prefetch is per model.** Guardian loads a user's grants on every model
-  at once; Walls loads the model being checked. The store lives in
-  `user._walls_perms_cache`; drop it with `walls.utils.evict_obj_perms_cache`.
+  at once; Walls loads the model being checked. A grant made on another model
+  after the first check is therefore seen by the same user instance. The store
+  lives in `user._walls_perms_cache`; drop it with
+  `walls.utils.evict_obj_perms_cache`.
 - **Admin templates** live under `admin/walls/model/`. Grappelli-specific
   templates are not shipped.
 - **Indexes.** The generic tables carry `(user, content_type, object_pk)` and
@@ -354,12 +361,90 @@ Behaviour is the same unless listed here.
   additional four-column index is covered by that constraint and is left out.
 - **`GUARDIAN_LEGACY_GLOBAL_PERMS_GROUP_UNION`** is not supported. It restored
   behaviour that guardian itself classes as insecure.
-- **Ethical walls are on by default.** With no walls defined they change no
+- **Ethical walls are on by default.** With no walls in the way they change no
   result. Set `WALLS_ENFORCE_WALLS = False` to skip the check entirely.
+
+Where django-guardian 3.5 is inconsistent with itself or fails, Walls does the
+consistent thing instead of copying it:
+
+- **Bulk grants to a user go by the stored grants.**
+  `assign_perm(perm, user, queryset)` stores a grant on every object that has
+  none. Guardian skips objects on which the user *effectively* holds the
+  permission (through a group, or as a superuser), so the access ends with the
+  membership; for an inactive user it fails on the unique constraint.
+- **Bulk grants check that the permission belongs to the model**
+  (`ValidationError`), as single grants do in both libraries. Guardian's bulk
+  calls store a `Permission` of another model as it is.
+- **A grant of another model's permission never counts.** Walls cannot store
+  one, but a database that came from guardian may hold some. Guardian ignores
+  them in `has_perm` and `get_objects_for_user` and honours them in a
+  prefetched checker and under `AUTO_PREFETCH`.
+- **Unsaved objects are rejected by every call** with `ObjectNotPersisted`.
+  Guardian's bulk calls raise `IntegrityError` or `ValueError`, or store
+  nothing, depending on the path.
+- **add_obj_perm / del_obj_perm use the model's direct table.** Guardian's
+  always write to the generic table, where a model with direct tables never
+  looks.
+- **A stored key counts only if it is the object's key as written**,
+  `str(obj.pk)`, which is what `has_perm` goes by in both libraries. Guardian's
+  list functions convert keys on some code paths, so a row keyed `"01"` (or a
+  UUID in upper case, on PostgreSQL) can list an object that `has_perm`
+  denies. The API never writes such keys; imported data can contain them.
+- **UUID-keyed models work in the generic tables on PostgreSQL.** Guardian's
+  `get_objects_for_user` casts every key it visits to `uuid` and can fail with
+  `DataError` once the same user also holds a grant on a model with integer or
+  text keys.
+- **Models with one direct and one generic table can be queried** for several
+  permissions at once. Guardian raises `TypeError`.
+- **Orphan cleanup survives keys it cannot parse.** A key that is not valid
+  for its model (left behind by a change of key type, say) is an orphan and is
+  removed. Guardian's `clean_orphan_obj_perms` raises and stops.
+- **A grant on a deleted object is stored under any content-type function.**
+  With a custom `GUARDIAN_GET_CONTENT_TYPE`, guardian raises `AttributeError`
+  for it; with the default function both libraries store the (orphan) grant.
+- **Checks without an object never look for the anonymous user.**
+  `AnonymousUser().has_perm(perm)` costs no query. Guardian loads the anonymous
+  user row first and raises `User.DoesNotExist` if it is missing.
+- **A manager passed as klass always comes back as a queryset.** For a
+  superuser guardian returns the manager itself, which cannot be iterated.
+- **A codename is listed once.** Guardian's `get_group_perms` repeats a
+  codename for every group that holds it.
+- **prefetch_perms replaces what a checker knew** about the objects. Guardian
+  appends, so a permission revoked in between stays.
 
 Guardian's own test-suite was run against Walls during development: 482 of its
 505 tests pass unchanged. The other 23 assert the items above, or reach into
 guardian's private helpers.
+
+## Verified against django-guardian
+
+[`parity/`](https://github.com/Open-Source-Legal/Django-Walls/tree/main/parity)
+is a second test-suite. It installs django-guardian and Walls in one project,
+gives both the same models, users, groups and permissions (each library keeps
+its grants in its own tables), puts every operation through both and requires
+the same answer to every question:
+
+- **Seeded random sequences** of grants, revocations, bulk calls, membership
+  and flag changes, deleted and re-created rows and plausible misuse, with the
+  stored grants compared after every step.
+- **Property-based search** with [Hypothesis](https://hypothesis.works), which
+  shrinks a failing sequence to a few operations.
+- **Every combination** of the ways a permission can be held (direct, through
+  a group, model-level for the user or the group, superuser, inactive), each
+  asked under all sixteen combinations of the `get_objects_for_user` switches.
+- **Every storage variant**: direct and generic tables and a mix of the two;
+  integer, 64-bit, UUID and text keys; multi-table inheritance and proxies;
+  one key under two content types.
+- Decorators, view mixins, the template tag, forms, orphan cleanup, and walls
+  that are present but in nobody's way.
+
+```bash
+pip install -e ".[parity]"
+python -m pytest parity -n auto --dist worksteal            # about ten minutes
+PARITY_SCALE=10 PARITY_SEED=$RANDOM python -m pytest parity -n auto   # a soak
+```
+
+See [`parity/README.md`](https://github.com/Open-Source-Legal/Django-Walls/blob/main/parity/README.md).
 
 ## Running the tests
 

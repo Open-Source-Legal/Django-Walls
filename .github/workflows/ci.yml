@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Every job only reads the repository.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: py${{ matrix.python }} / django ${{ matrix.django }} / ${{ matrix.database }}
@@ -54,6 +58,58 @@ jobs:
         env:
           WALLS_TEST_DATABASE_URL: postgres://walls:walls@localhost:5432/walls
         run: python -m pytest
+
+  parity:
+    # django-guardian and Walls installed side by side, given the same models
+    # and put through the same operations: every answer has to match.
+    # See parity/README.md.
+    name: guardian parity / django ${{ matrix.django }} / ${{ matrix.database }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        django: ["5.2", "6.1"]
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: walls
+          POSTGRES_PASSWORD: walls
+          POSTGRES_DB: walls
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "Django~=${{ matrix.django }}.0" -e ".[parity,postgres]"
+      - name: Check for missing migrations
+        run: |
+          python -m django makemigrations --check --dry-run --settings=parity.settings
+          python -m django makemigrations --check --dry-run --settings=parity.settings_members
+      - name: Database
+        if: matrix.database == 'postgres'
+        run: echo "WALLS_TEST_DATABASE_URL=postgres://walls:walls@localhost:5432/walls" >> "$GITHUB_ENV"
+      # Half volume on every push; the full volume runs locally with
+      # `python -m pytest parity` and nightly, at five times that and with a
+      # new seed, in parity-soak.yml.
+      - name: Compare
+        env:
+          PARITY_SCALE: "0.5"
+        run: python -m pytest parity -n auto --dist worksteal
+      - name: Compare with a custom user model
+        # UUID keys and e-mail addresses for users: parity/members/models.py.
+        env:
+          PARITY_SCALE: "0.25"
+        run: python -m pytest parity -n auto --dist worksteal --ds=parity.settings_members
 
   package:
     # Proves on every push that a release would build: the same build and

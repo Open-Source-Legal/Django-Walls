@@ -1,0 +1,57 @@
+{
+ "note": "A generic grant outlives its object. When a text key is used again the grant applies to the new object - in both libraries.",
+ "spec": {
+  "models": [
+   "label"
+  ],
+  "users": 1,
+  "groups": 0,
+  "objects": 2,
+  "key_offset": 3
+ },
+ "ops": [
+  [
+   "assign",
+   [
+    "s",
+    "pin_label"
+   ],
+   [
+    "u",
+    1
+   ],
+   [
+    "o",
+    "label",
+    1
+   ]
+  ],
+  [
+   "del_obj",
+   "label",
+   1
+  ],
+  [
+   "assign",
+   [
+    "s",
+    "view_label"
+   ],
+   [
+    "u",
+    1
+   ],
+   [
+    "o",
+    "label",
+    1
+   ]
+  ],
+  [
+   "rev_obj",
+   "label",
+   1
+  ]
+ ],
+ "probes": []
+}

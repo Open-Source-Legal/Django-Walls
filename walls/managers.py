@@ -188,13 +188,13 @@ class BaseObjectPermissionManager(models.Manager):
         if not perms:
             return []
         target = self._object_kwargs(ctype, obj)
+        # One row per permission: a single statement may not name the same
+        # row twice (PostgreSQL refuses), however the permission is spelled.
+        by_id = {self._permission_id(perm, ctype): perm for perm in perms}
+        perms = list(by_id.values())
         rows = [
-            self.model(
-                permission_id=self._permission_id(perm, ctype),
-                **{principal: user_or_group},
-                **target,
-            )
-            for perm in perms
+            self.model(permission_id=pk, **{principal: user_or_group}, **target)
+            for pk in by_id
         ]
         if self._can_upsert():
             self._upsert(rows)
@@ -220,13 +220,19 @@ class BaseObjectPermissionManager(models.Manager):
         """
         from walls import audit
 
+        if isinstance(queryset, list) and not queryset:
+            return []
+        ctype = get_content_type(
+            queryset[0] if isinstance(queryset, list) else queryset.model
+        )
+        # Resolved before the objects are loaded: an unknown permission is an
+        # error even when the queryset turns out to be empty.
+        permission_id = self._permission_id(perm, ctype)
         objects = _instances(queryset)
         if not objects:
             return []
-        ctype = get_content_type(
-            objects[0] if isinstance(queryset, list) else queryset.model
-        )
-        permission_id = self._permission_id(perm, ctype)
+        for obj in objects:
+            _require_persisted(obj)
         principal = self.user_or_group_field
         key = self._object_key()
         already = {
@@ -270,6 +276,7 @@ class BaseObjectPermissionManager(models.Manager):
         """Grant ``perm`` on one object to many users or many groups."""
         from walls import audit
 
+        _require_persisted(obj)
         ctype = get_content_type(obj)
         permission_id = self._permission_id(perm, ctype)
         principal = self.user_or_group_field
@@ -396,6 +403,7 @@ class BaseObjectPermissionManager(models.Manager):
         """Revoke ``perm`` on one object from many users or many groups."""
         from walls import audit
 
+        _require_persisted(obj)
         ctype = get_content_type(obj)
         ids = self._known_permission_ids([perm], ctype)
         if not ids:
