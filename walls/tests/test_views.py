@@ -75,14 +75,16 @@ class MixinTests(ViewCase):
             self.matter_view(return_403=True, raise_exception=True)(
                 request, pk=self.acme.pk
             )
-        with override_settings(WALLS_RAISE_403=True), self.assertRaises(
-            PermissionDenied
+        with (
+            override_settings(WALLS_RAISE_403=True),
+            self.assertRaises(PermissionDenied),
         ):
             self.matter_view(return_403=True)(request, pk=self.acme.pk)
         with override_settings(WALLS_RAISE_404=True), self.assertRaises(Http404):
             self.matter_view(return_404=True)(request, pk=self.acme.pk)
-        with override_settings(GUARDIAN_RAISE_403=True), self.assertRaises(
-            PermissionDenied
+        with (
+            override_settings(GUARDIAN_RAISE_403=True),
+            self.assertRaises(PermissionDenied),
         ):
             self.matter_view(return_403=True)(request, pk=self.acme.pk)
 

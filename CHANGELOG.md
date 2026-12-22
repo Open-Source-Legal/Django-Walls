@@ -10,6 +10,15 @@ admin, orphan cleanup and data migration. Everything below was found by it.
 The README's "Differences from django-guardian" is now the complete, tested
 list.
 
+Faster:
+
+- `get_objects_for_user` builds its wall filter once per call instead of once
+  per permission. Asking for four permissions used to cost four times the
+  filter of one, in Python, whether or not any wall existed; it now costs the
+  same as one when all are required, and at most two lookups (the user's
+  grants, the groups') when any one will do. `benchmarks/wall_filter.py`
+  measures it.
+
 Aligned with django-guardian:
 
 - `assign_perm` / `remove_perm` with an empty queryset of users or groups

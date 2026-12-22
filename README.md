@@ -317,6 +317,11 @@ How:
 - **Auto-prefetch is per model.** Guardian loads a user's grants from every
   permission table in the project on the first check; Walls loads the model
   being checked.
+- **Walls are looked up once per call.** `get_objects_for_user` carries one
+  wall filter however many permissions are asked about. Enforcement still has
+  a price where no wall exists: building that filter takes a few milliseconds
+  of Python per call (`benchmarks/wall_filter.py` measures it). A project
+  that uses no walls can set `WALLS_ENFORCE_WALLS = False` and pay nothing.
 - **Orphan cleanup** checks existence once per content type and batch, not
   once per row.
 
