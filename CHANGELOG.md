@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Added:
+
+- `walls.signals.grants_changed` and `walls.signals.walls_changed`, sent once
+  per call after Walls has changed grants or walls, whether or not the audit
+  trail is on
+  ([#5](https://github.com/Open-Source-Legal/Django-Walls/issues/5)). See
+  "Signals" in the README.
+
 Fixed:
 
 - After a move from django-guardian, deleting a user, group, permission or
@@ -20,6 +28,20 @@ Fixed:
   is changed if `guardian` is installed and the two hold different grants.
   The README has a "Rolling back" section; read it first, as `migrate walls
   zero` also undoes migrations of yours that depend on `walls`.
+- `assign_perms` is all or nothing where it saves rows one at a time (a custom
+  `save()`, `post_save` receivers, MySQL). It no longer goes through an
+  overridden `assign_perm` of a custom manager there, as it never did elsewhere.
+- `remove_perms` on a manager did nothing when the permissions came from a
+  generator; `remove_perm_from_many` left the audit trail empty when the people
+  did.
+- A change and its audit event are one transaction when they are in one
+  database. Outside of one, a grant, revocation or wall could be stored although
+  its event could not.
+- With `WALLS_AUDIT_GRANTS`, bulk revocations and `set_perms` delete exactly
+  what they record, also with a read replica that lags or when somebody else
+  grants something at that moment.
+- Changes made through a proxy of `Wall`, `WallParty` or `WallObject` are
+  audited.
 
 ## 0.2.0 (2026-12-22)
 

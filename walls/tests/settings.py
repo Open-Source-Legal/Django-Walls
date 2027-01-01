@@ -31,6 +31,11 @@ else:
         "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
     }
 
+# A second database on the same server, for what depends on the alias.
+DATABASES["other"] = dict(DATABASES["default"])
+if _url:
+    DATABASES["other"]["NAME"] += "_other"
+
 INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
