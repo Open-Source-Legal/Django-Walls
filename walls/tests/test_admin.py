@@ -266,6 +266,60 @@ class WallAdminTests(AdminCase):
             AuditEvent.objects.get(action="wall_deleted").actor, self.admin_user
         )
 
+    def test_existing_rows_edited_in_place_are_audited(self):
+        """Alice and Acme make way for Bob and Beta in the rows that are there."""
+        wall = barriers.screen("Edited", [self.associate], [self.acme])
+        party, row = wall.parties.get(), wall.protected_objects.get()
+        AuditEvent.objects.all().delete()
+        form = {
+            "name": wall.name,
+            "kind": wall.kind,
+            "is_active": "on",
+            "parties-TOTAL_FORMS": "1",
+            "parties-INITIAL_FORMS": "1",
+            "parties-0-id": party.pk,
+            "parties-0-wall": wall.pk,
+            "parties-0-user": self.outsider.pk,
+            "parties-0-note": "",
+            "protected_objects-TOTAL_FORMS": "1",
+            "protected_objects-INITIAL_FORMS": "1",
+            "protected_objects-0-id": row.pk,
+            "protected_objects-0-wall": wall.pk,
+            "protected_objects-0-content_type": row.content_type_id,
+            "protected_objects-0-object_pk": self.merger.pk,
+        }
+        url = reverse("admin:walls_wall_change", args=[wall.pk])
+        response = self.client.post(url, form)
+        self.assertEqual(response.status_code, 302, getattr(response, "context", None))
+        self.assertTrue(barriers.is_walled(self.outsider, self.merger))
+        self.assertFalse(barriers.is_walled(self.associate, self.acme))
+
+        def recorded():
+            return list(
+                AuditEvent.objects.order_by("id").values_list(
+                    "action", "actor", "wall", "user", "object_pk"
+                )
+            )
+
+        boss = self.admin_user.pk
+        self.assertEqual(
+            recorded(),
+            [
+                ("wall_updated", boss, wall.pk, None, ""),
+                ("party_removed", boss, wall.pk, self.associate.pk, ""),
+                ("party_added", boss, wall.pk, self.outsider.pk, ""),
+                ("object_released", boss, wall.pk, None, str(self.acme.pk)),
+                ("object_protected", boss, wall.pk, None, str(self.merger.pk)),
+            ],
+        )
+
+        # A note, on the other hand, moves nobody.
+        AuditEvent.objects.all().delete()
+        response = self.client.post(url, {**form, "parties-0-note": "checked"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(wall.parties.get().note, "checked")
+        self.assertEqual(recorded(), [("wall_updated", boss, wall.pk, None, "")])
+
     def test_changelist_warns_when_enforcement_is_off(self):
         barriers.screen("Listed", parties=[self.associate])
         url = reverse("admin:walls_wall_changelist")
