@@ -7,19 +7,28 @@ installed models only. Their foreign keys therefore have to do it themselves:
 without ``ON DELETE CASCADE`` the database refuses to delete a user, group,
 permission or content type that one of their rows still refers to.
 
-Used by the ``walls.0003`` migration, the ``walls.W003`` system check and
-``manage.py walls_drop_guardian_tables``.
+Used by the migrations ``walls.0002`` and ``walls.0003``, the ``walls.W003``
+system check and ``manage.py walls_drop_guardian_tables``.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from django.apps import apps
+from django.core.management.base import CommandError
+from django.db import router
 
 TABLES = ("guardian_userobjectpermission", "guardian_groupobjectpermission")
+
+#: The model of Walls that took over from each table, and who holds its grants.
+SUCCESSORS = {
+    TABLES[0]: ("UserObjectPermission", "user_id"),
+    TABLES[1]: ("GroupObjectPermission", "group_id"),
+}
 
 #: Databases whose foreign keys :func:`set_cascade` knows how to change.
 SUPPORTED_VENDORS = ("postgresql", "sqlite")
@@ -174,3 +183,79 @@ def _rebuild_sqlite(schema_editor: Any, table: str, cascade: bool) -> None:
         *(sql for kind, sql in definitions if kind != "table"),
     ):
         schema_editor.execute(statement, None)
+
+
+# ------------------------------------------------------------------- the grants
+def not_in(other: str, table: str, columns: Iterable[str]) -> str:
+    """Condition on ``table``: no row of ``other`` has the same ``columns``."""
+    same = " AND ".join(f"existing.{name} = {table}.{name}" for name in columns)
+    return f"NOT EXISTS (SELECT 1 FROM {other} existing WHERE {same})"
+
+
+def successions(state: Any, schema_editor: Any) -> list[tuple[str, str, list[str]]]:
+    """``(guardian table, Walls table, columns)``, all quoted, for the tables
+    this database has. ``state`` is the app registry a migration is given."""
+    connection = schema_editor.connection
+    quote = connection.ops.quote_name
+    found = []
+    for table in present(connection):
+        model_name, holder = SUCCESSORS[table]
+        model = state.get_model("walls", model_name)
+        if router.allow_migrate_model(connection.alias, model):
+            names = (holder, "permission_id", "content_type_id", "object_pk")
+            found.append(
+                (quote(table), quote(model._meta.db_table), [quote(n) for n in names])
+            )
+    return found
+
+
+def stranded(state: Any, schema_editor: Any) -> list[tuple[str, str]]:
+    """``(guardian table, Walls table)`` where Walls holds grants and guardian
+    has no table for them."""
+    connection = schema_editor.connection
+    there = present(connection)
+    found = []
+    for table, (model_name, _) in SUCCESSORS.items():
+        model = state.get_model("walls", model_name)
+        if (
+            table not in there
+            and router.allow_migrate_model(connection.alias, model)
+            and model._default_manager.using(connection.alias).exists()
+        ):
+            found.append((table, model._meta.db_table))
+    return found
+
+
+def require_undisputed(state: Any, schema_editor: Any) -> None:
+    """Stop a rollback that would have to guess whose grants are current.
+
+    With guardian installed its tables may be in use, and overwriting them
+    would lose grants. Going on without carrying anything over would lose them
+    too, as the tables of Walls are dropped next.
+    """
+    if not apps.is_installed("guardian"):
+        return
+    for guardian, walls in stranded(state, schema_editor):
+        raise CommandError(
+            f"{walls} holds grants, and there is no {guardian} to carry them back "
+            "into. Run 'migrate guardian' first. Nothing of Walls has been changed."
+        )
+    with schema_editor.connection.cursor() as cursor:
+
+        def count(table: str, condition: str) -> int:
+            cursor.execute(f"SELECT COUNT(*) FROM {table} WHERE {condition}")
+            return cursor.fetchone()[0]
+
+        for guardian, walls, columns in successions(state, schema_editor):
+            if count(guardian, not_in(walls, guardian, columns)) or count(
+                walls, not_in(guardian, walls, columns)
+            ):
+                raise CommandError(
+                    f"{guardian} and {walls} hold different grants, and 'guardian' "
+                    "is installed, so its table may be in use. Nothing of Walls has "
+                    "been changed. To carry the grants of Walls back to django-guardian, "
+                    "take 'guardian' out of INSTALLED_APPS and run this again. To "
+                    "keep guardian's grants and discard those of Walls, run "
+                    "'migrate walls 0001 --fake' first. See \"Rolling back\" in the "
+                    "README of Walls."
+                )
