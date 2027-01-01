@@ -75,6 +75,12 @@ class OnlyOurReceivers:
             self.addCleanup(patcher.stop)
 
 
+def edit(row, **values):
+    for name, value in values.items():
+        setattr(row, name, value)
+    row.save()
+
+
 def as_audit_rows(call):
     """What the audit trail would hold for one ``grants_changed``."""
     return sorted(
@@ -673,7 +679,12 @@ class WallSignalTests(OnlyOurReceivers, WallsTestCase):
         wall = barriers.screen("Quiet", [self.associate], [self.acme])
         for model in (WallParty, WallObject):
             row = model.objects.get(wall=wall)
-            with self.assertNumQueries(1):
+            with override_settings(WALLS_AUDIT_WALLS=False):
+                with self.assertNumQueries(1):
+                    row.save()
+            # The audit trail wants to know what was replaced, if anything.
+            locks = connection.features.has_select_for_update
+            with self.assertNumQueries(3 if locks else 4):
                 row.save()
 
     def test_proxies_are_heard(self):
@@ -767,6 +778,8 @@ class AutocommitTests(OnlyOurReceivers, TransactionTestCase):
             lambda: wall.protect(Matter.objects.create(name="Beta")),
             lambda: wall.unprotect(self.matter),
             lambda: WallParty.objects.create(wall=wall, user=make_user()),
+            lambda: edit(wall.parties.get(), user=make_user()),
+            lambda: edit(wall.protected_objects.get(), object_pk="0"),
             lambda: wall.permissions.add(permission("view_matter")),
             lambda: Wall.objects.filter(pk=wall.pk).delete(),
         )
@@ -841,10 +854,10 @@ class AutocommitTests(OnlyOurReceivers, TransactionTestCase):
         ready = []
         write = audit._write
 
-        def fail(events):
+        def fail(events, *args):
             if ready and events:
                 raise ConnectionError("the audit trail is full")
-            write(events)
+            write(events, *args)
 
         changes = self.changes
 

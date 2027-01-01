@@ -392,6 +392,11 @@ permission, with text copies that stay readable after any of them is deleted.
 - Wall changes (created, changed, deleted, party added or removed, object
   protected or released) are always recorded. Turn this off with
   `WALLS_AUDIT_WALLS = False`.
+- Editing an existing party or protected object, in the admin or with `save()`,
+  is recorded as what it does: the old user, group or object leaves
+  (`party_removed`, `object_released`) and the new one joins (`party_added`,
+  `object_protected`). A row moved to another wall leaves the one and joins the
+  other. An edit that changes neither, such as of the note, is not recorded.
 - Grants and revocations are recorded when `WALLS_AUDIT_GRANTS = True`. It is
   off by default because it adds one insert per grant.
 

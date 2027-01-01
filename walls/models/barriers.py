@@ -67,16 +67,17 @@ class _Reported(models.Model):
         abstract = True
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        from walls.signals import walls_reported
+        from walls.signals import remembering, walls_reported
 
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         # The caller's transaction will do. A block of our own would condemn it
         # for errors that come before the write, such as a ValidationError from
         # a ``pre_save`` receiver, which the caller may want to live with.
         if transaction.get_connection(using).in_atomic_block or not walls_reported():
-            super().save(*args, **kwargs)
+            with remembering(self):
+                super().save(*args, **kwargs)
             return
-        with transaction.atomic(using=using):
+        with transaction.atomic(using=using), remembering(self):
             super().save(*args, **kwargs)
 
 
@@ -240,7 +241,7 @@ class Wall(_Reported):
             return []
         with _together(WallParty) as using:
             created = WallParty.objects.bulk_create(new)
-            audit.record_wall_parties(self, created, added=True)
+            audit.record_wall_parties(self, created, added=True, using=using)
             send_walls_changed(self, AuditEvent.Action.PARTY_ADDED, using)
         return created
 
@@ -261,7 +262,7 @@ class Wall(_Reported):
         with _together(WallParty) as using:
             with recorded_by_caller(self.pk):
                 WallParty.objects.filter(pk__in=[row.pk for row in doomed]).delete()
-            audit.record_wall_parties(self, doomed, added=False)
+            audit.record_wall_parties(self, doomed, added=False, using=using)
             send_walls_changed(self, AuditEvent.Action.PARTY_REMOVED, using)
         return len(doomed)
 
@@ -293,7 +294,7 @@ class Wall(_Reported):
             return []
         with _together(WallObject) as using:
             created = WallObject.objects.bulk_create(new)
-            audit.record_wall_objects(self, created, added=True)
+            audit.record_wall_objects(self, created, added=True, using=using)
             send_walls_changed(self, AuditEvent.Action.OBJECT_PROTECTED, using)
         return created
 
@@ -315,7 +316,7 @@ class Wall(_Reported):
         with _together(WallObject) as using:
             with recorded_by_caller(self.pk):
                 WallObject.objects.filter(pk__in=[row.pk for row in doomed]).delete()
-            audit.record_wall_objects(self, doomed, added=False)
+            audit.record_wall_objects(self, doomed, added=False, using=using)
             send_walls_changed(self, AuditEvent.Action.OBJECT_RELEASED, using)
         return len(doomed)
 

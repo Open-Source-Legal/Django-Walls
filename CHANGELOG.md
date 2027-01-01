@@ -52,6 +52,19 @@ Fixed:
   grants something at that moment.
 - Changes made through a proxy of `Wall`, `WallParty` or `WallObject` are
   audited.
+- Editing an existing wall party or protected object is audited. The admin and
+  `save()` could take one person off a wall and put another on it, or move a
+  row to another wall, without the audit trail naming either
+  ([#12](https://github.com/Open-Source-Legal/Django-Walls/issues/12)). It now
+  has a `party_removed` or `object_released` event for what left and a
+  `party_added` or `object_protected` event for what joined. While wall changes
+  are audited, saving an existing row costs two or three more queries, and some
+  more when there is something to record.
+- Saving or deleting a wall, party or protected object in another database than
+  the default one (`save(using=...)`) wrote its audit event to the default
+  database, where it failed or linked to whatever had the same keys. The event
+  is now stored next to the row, unless a database router has a place for
+  `AuditEvent`. An actor from a different database is named, not linked.
 
 ## 0.2.0 (2026-12-22)
 
