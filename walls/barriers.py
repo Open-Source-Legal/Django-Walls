@@ -237,14 +237,15 @@ def _in_scope(
 ) -> QuerySet:
     """Keep walls that block at least one of ``codenames`` on ``model``.
 
-    A wall without listed permissions blocks everything. ``None`` (or no
-    codename at all) asks for those walls only, and so does a codename that
-    is not a permission of the model.
+    A wall that was never limited blocks everything. ``None`` (or no codename
+    at all) asks for those walls only, and so does a codename that is not a
+    permission of the model. A limited wall whose permissions have all been
+    deleted blocks nothing (see ``Wall.is_limited``).
     """
     from walls.models import Wall
 
     scope = Wall.permissions.through.objects.filter(wall_id=OuterRef("pk"))
-    unscoped = ~Exists(scope)
+    unscoped = Q(is_limited=False) & ~Exists(scope)
     named = [codename for codename in codenames if codename is not None]
     ids = list(registry.permission_ids(get_content_type(model), named).values())
     if not ids:
@@ -329,8 +330,8 @@ def grant_blocked(
     protected = WallObject.objects.filter(
         wall__in=applicable_walls(user), content_type=ctype
     ).filter(
-        # No listed permissions: the wall blocks everything.
-        Q(wall__permissions__isnull=True)
+        # Never limited to any permission: the wall blocks everything.
+        Q(wall__is_limited=False, wall__permissions__isnull=True)
         | Q(wall__permissions=OuterRef("permission_id"))
     )
     if generic:
@@ -479,9 +480,16 @@ class WallRing:
             else:
                 self._groups.setdefault(wall_id, set()).add(group_id)
         ctype_id = get_content_type(obj).pk
-        for wall_id, scoped_ctype, codename in Wall.permissions.through.objects.filter(
-            wall_id__in=ids
-        ).values_list("wall_id", "permission__content_type_id", "permission__codename"):
+        # The list and ``is_limited`` in one query: they change together.
+        rows = Wall.objects.filter(pk__in=ids).order_by()
+        for wall_id, limited, scoped_ctype, codename in rows.values_list(
+            "pk",
+            "is_limited",
+            "permissions__content_type_id",
+            "permissions__codename",
+        ):
+            if codename is None and not limited:
+                continue
             scope = self._scopes.setdefault(wall_id, set())
             if scoped_ctype == ctype_id:
                 scope.add(codename)

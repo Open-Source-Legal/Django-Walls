@@ -7,6 +7,7 @@ screens for ethical walls and the audit trail.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from typing import Any
 
@@ -15,6 +16,8 @@ from django.contrib import admin, messages
 from django.contrib.admin.utils import unquote
 from django.contrib.admin.widgets import FilteredSelectMultiple
 from django.contrib.auth import get_user_model
+from django.db import router, transaction
+from django.db.models import Exists, OuterRef
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
@@ -406,12 +409,21 @@ class WallObjectInline(admin.TabularInline):
 
 @admin.register(Wall)
 class WallAdmin(admin.ModelAdmin):
-    list_display = ("name", "kind", "reference", "is_active", "starts_at", "expires_at")
+    list_display = (
+        "name",
+        "kind",
+        "blocks",
+        "reference",
+        "is_active",
+        "starts_at",
+        "expires_at",
+    )
     list_filter = ("kind", "is_active")
     search_fields = ("name", "reference", "reason")
     filter_horizontal = ("permissions",)
-    readonly_fields = ("created_by", "created_at", "updated_at")
+    readonly_fields = ("blocks", "created_by", "created_at", "updated_at")
     inlines = (WallPartyInline, WallObjectInline)
+    actions = ("block_everything",)
     change_list_template = "admin/walls/wall/change_list.html"
 
     def changelist_view(self, request: HttpRequest, extra_context: Any = None) -> Any:
@@ -420,6 +432,53 @@ class WallAdmin(admin.ModelAdmin):
             "walls_enforced": walls_settings.ENFORCE_WALLS,
         }
         return super().changelist_view(request, extra_context)
+
+    def get_queryset(self, request: HttpRequest) -> Any:
+        listed = Wall.permissions.through.objects.filter(wall_id=OuterRef("pk"))
+        return super().get_queryset(request).annotate(_lists_any=Exists(listed))
+
+    def get_form(
+        self, request: HttpRequest, obj: Any = None, change: bool = False, **kwargs: Any
+    ) -> Any:
+        form = super().get_form(request, obj, change=change, **kwargs)
+        listed = form.base_fields.get("permissions")
+        if listed is not None and obj is not None and obj.is_limited:
+            if not obj.permissions.exists():
+                # A copy: a form may declare the field and share it.
+                listed = form.base_fields["permissions"] = copy.deepcopy(listed)
+                listed.help_text = _(
+                    "The permissions this wall was limited to were deleted, so it "
+                    "blocks nothing. Saving it with an empty list does not change "
+                    "that."
+                )
+        return form
+
+    @admin.display(description=_("blocks"))
+    def blocks(self, wall: Wall) -> Any:
+        if wall.pk is None:
+            return self.get_empty_value_display()
+        lists_any = getattr(wall, "_lists_any", None)
+        if wall.permissions.exists() if lists_any is None else lists_any:
+            return _("The listed permissions")
+        if wall.is_limited:
+            return _("Nothing: the permissions it was limited to were deleted")
+        return _("Every permission")
+
+    @admin.action(
+        description=_("Block every permission with selected walls that block nothing"),
+        permissions=["change"],
+    )
+    def block_everything(self, request: HttpRequest, queryset: Any) -> None:
+        """Saving the form with an empty list is no change for these walls."""
+        walls = list(queryset.filter(is_limited=True, permissions__isnull=True))
+        with transaction.atomic(using=router.db_for_write(Wall)):
+            for wall in walls:
+                self._audited(request, wall.permissions.clear)
+                self.log_change(request, wall, gettext("Blocks every permission."))
+        messages.success(
+            request,
+            gettext("Walls that now block every permission: %d.") % len(walls),
+        )
 
     def _audited(self, request: HttpRequest, method: Any, *args: Any) -> Any:
         with audit.actor(request.user):

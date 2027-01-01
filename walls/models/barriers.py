@@ -20,6 +20,11 @@ A wall can be limited to certain permissions (``permissions``). Leave it
 empty and the wall blocks everything, including read. A wall with no parties
 of kind ``INCLUDE`` and only "change"/"delete" permissions is a legal hold:
 nobody may alter or remove the protected objects.
+
+Deleting a ``Permission`` takes it off every wall. That never widens a wall:
+one that was limited stays limited, and blocks nothing once the last of its
+permissions is gone. ``Wall.is_limited`` remembers the difference between that
+and a list that was left, or made, empty on purpose.
 """
 
 from __future__ import annotations
@@ -74,6 +79,27 @@ class _Reported(models.Model):
             return
         with transaction.atomic(using=using), remembering(self):
             super().save(*args, **kwargs)
+
+
+class _LimitedField(models.BooleanField):
+    """A flag that follows ``Wall.permissions`` and that saving a wall leaves
+    alone.
+
+    It is written by ``walls.signals`` when the list changes. The value on an
+    instance may be older than that, and ``save()`` must not put it back: it
+    would widen or lift the wall. A new wall lists nothing yet, also when it is
+    a copy of one that did. Fixtures are stored as they are.
+    """
+
+    def pre_save(self, model_instance: models.Model, add: bool) -> Any:
+        if not add:
+            return models.F(self.attname)
+        setattr(model_instance, self.attname, False)
+        return False
+
+    def deconstruct(self) -> Any:
+        name, _path, args, kwargs = super().deconstruct()
+        return name, "django.db.models.BooleanField", args, kwargs
 
 
 class WallQuerySet(models.QuerySet):
@@ -136,6 +162,8 @@ class Wall(_Reported):
         verbose_name=_("blocked permissions"),
         help_text=_("Leave empty to block every permission, including read."),
     )
+    # Kept by ``walls.signals``; only matters while ``permissions`` is empty.
+    is_limited = _LimitedField(_("limited"), default=False, editable=False)
     created_by = models.ForeignKey(
         user_model_label,
         null=True,
