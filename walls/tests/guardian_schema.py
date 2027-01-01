@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.apps import apps
 from django.conf import settings
-from django.db import connection, models
-from django.db.migrations.loader import MigrationLoader
-from django.db.migrations.state import ModelState
+from django.db import models
+from django.db.migrations.state import ModelState, ProjectState
 
 
 def _state(name: str, principal: str, target: str) -> ModelState:
@@ -45,7 +45,7 @@ def _state(name: str, principal: str, target: str) -> ModelState:
 
 def guardian_models() -> tuple[Any, Any]:
     """``(UserObjectPermission, GroupObjectPermission)`` as migrations see them."""
-    state = MigrationLoader(connection).project_state()
+    state = ProjectState.from_apps(apps)
     state.add_model(_state("UserObjectPermission", "user", settings.AUTH_USER_MODEL))
     state.add_model(_state("GroupObjectPermission", "group", "auth.Group"))
     return tuple(

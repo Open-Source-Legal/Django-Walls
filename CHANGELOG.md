@@ -9,7 +9,7 @@ Fixed:
   `IntegrityError`: the leftover guardian tables still referred to it
   ([#6](https://github.com/Open-Source-Legal/Django-Walls/issues/6)). The new
   migration `walls.0003` gives their foreign keys `ON DELETE CASCADE` on
-  PostgreSQL and SQLite; reversing it restores guardian's own. On other
+  PostgreSQL and SQLite; reversing it makes them guardian's own again. On other
   databases the new system check `walls.W003` points out the tables (it runs
   with `migrate` and `check --database <alias>`).
 

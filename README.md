@@ -75,8 +75,8 @@ SQLite `walls.0003` therefore gives their foreign keys `ON DELETE CASCADE`.
 > **On MySQL, MariaDB and Oracle** the keys are left as they are. Until you run
 > `walls_drop_guardian_tables --yes`, deleting a user, group, permission or
 > content type that had a generic guardian grant fails with an
-> `IntegrityError`. `python manage.py check --database default` reports this as
-> `walls.W003`.
+> `IntegrityError`. `migrate` warns about it, and so does
+> `python manage.py check --database default` (`walls.W003`).
 
 Things that keep working without changes:
 

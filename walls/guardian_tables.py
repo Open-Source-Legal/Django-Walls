@@ -13,6 +13,7 @@ Used by the ``walls.0003`` migration, the ``walls.W003`` system check and
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -21,11 +22,17 @@ TABLES = ("guardian_userobjectpermission", "guardian_groupobjectpermission")
 #: Databases whose foreign keys :func:`set_cascade` knows how to change.
 SUPPORTED_VENDORS = ("postgresql", "sqlite")
 
+# One name, in any of the ways SQLite lets it be quoted.
+_NAME = r"""(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|'(?:[^']|'')+'|\[[^\]]+\]|\w+)"""
+_ON_DELETE = r"\s+ON\s+DELETE\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+(?:NULL|DEFAULT))"
 _SQLITE_REFERENCE = re.compile(
-    r"""(\bREFERENCES\s+(?:"(?:[^"]|"")+"|\w+)\s*\([^)]*\))"""  # the key
-    r"""(?:\s+ON\s+DELETE\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+\w+))?""",
+    rf"(\bREFERENCES\s*{_NAME}(?:\s*\(\s*{_NAME}\s*\))?)"
+    rf"((?:{_ON_DELETE}|\s+ON\s+UPDATE\s+\w+(?:\s+(?:NULL|DEFAULT|ACTION))?"
+    r"|\s+MATCH\s+\w+)*)",
     re.IGNORECASE,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def present(connection: Any) -> list[str]:
@@ -49,15 +56,28 @@ def blocking_deletes(connection: Any) -> list[str]:
 
 def set_cascade(schema_editor: Any, cascade: bool) -> None:
     """Give the foreign keys of guardian's tables ``ON DELETE CASCADE``, or
-    take it away again, which is how guardian's own migrations leave them.
+    make them what guardian's own migrations make them.
 
     Names, indexes and rows stay as they are. Does nothing where the tables do
-    not exist, and on databases other than PostgreSQL and SQLite.
+    not exist. Logs a warning about tables it has to leave as they are, which
+    includes all of them on databases other than PostgreSQL and SQLite.
     """
     connection = schema_editor.connection
-    if connection.vendor not in SUPPORTED_VENDORS:
-        return
-    for table in present(connection):
+    tables = present(connection)
+    if connection.vendor in SUPPORTED_VENDORS:
+        _change_keys(schema_editor, tables, cascade)
+    if cascade and (left := blocking_deletes(connection)):
+        logger.warning(
+            "The foreign keys of %s were not changed. Deleting a user, group, "
+            "permission or content type that a row there refers to fails until "
+            "you run 'manage.py walls_drop_guardian_tables --yes'.",
+            " and ".join(left),
+        )
+
+
+def _change_keys(schema_editor: Any, tables: list[str], cascade: bool) -> None:
+    connection = schema_editor.connection
+    for table in tables:
         keys = _keys_to_change(connection, table, cascade)
         if not keys:
             continue
@@ -126,9 +146,13 @@ def _rebuild_sqlite(schema_editor: Any, table: str, cascade: bool) -> None:
             [table],
         )
         definitions = cursor.fetchall()
-    on_delete = " ON DELETE CASCADE" if cascade else ""
+
+    def rewrite(reference: re.Match) -> str:
+        others = re.sub(_ON_DELETE, "", reference[2], flags=re.IGNORECASE)
+        return reference[1] + others + (" ON DELETE CASCADE" if cascade else "")
+
     create_table = next(
-        _SQLITE_REFERENCE.sub(rf"\1{on_delete}", sql)
+        _SQLITE_REFERENCE.sub(rewrite, sql)
         for kind, sql in definitions
         if kind == "table"
     )

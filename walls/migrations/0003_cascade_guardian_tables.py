@@ -4,11 +4,12 @@
 gone from ``INSTALLED_APPS`` nothing deletes their rows along with the user,
 group, permission or content type they refer to, and the database refuses the
 delete. This migration gives their foreign keys ``ON DELETE CASCADE``, so the
-tables stay as guardian itself would have left them. Reversing it restores the
-keys guardian created.
+tables stay as guardian itself would have left them. Reversing it makes the
+keys what guardian's migrations make them.
 
-PostgreSQL and SQLite only. On other databases the ``walls.W003`` system check
-points out the tables. Where they do not exist, this migration does nothing.
+PostgreSQL and SQLite only. On other databases this migration logs a warning
+about the tables, and the ``walls.W003`` system check repeats it. Where they
+do not exist, it does nothing.
 """
 
 from django.db import migrations
