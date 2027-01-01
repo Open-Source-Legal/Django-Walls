@@ -204,6 +204,8 @@ class LeftoverTablesTests(TransactionTestCase):
             f"REFERENCES '{users}' ('id')",
             f'references "{users}"("id")',
             f"REFERENCES {users}",
+            f'REFERENCES"{users}"("id")ON DELETE RESTRICT',
+            f'CONSTRAINT references_fk REFERENCES "{users}" ("id")',
             f'REFERENCES "{users}" ("id") ON UPDATE CASCADE ON DELETE NO ACTION',
             f'REFERENCES "{users}" ("id") ON DELETE SET NULL ON UPDATE SET NULL',
             f'REFERENCES "{users}" ("id") MATCH SIMPLE ON DELETE RESTRICT',
@@ -226,6 +228,25 @@ class LeftoverTablesTests(TransactionTestCase):
                     guardian_tables.blocking_deletes(connection),
                     list(guardian_tables.TABLES),
                 )
+
+    @skipUnless(connection.vendor == "sqlite", "SQLite rebuilds the table")
+    def test_a_key_that_is_not_understood_is_left_alone_and_reported(self):
+        table = guardian_tables.TABLES[0]
+        users = get_user_model()._meta.db_table
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT sql FROM sqlite_master WHERE name = %s", [table])
+            create = cursor.fetchone()[0]
+            cursor.execute(f"DROP TABLE {table}")
+            cursor.execute(
+                create.replace(
+                    f'REFERENCES "{users}" ("id")',
+                    f'REFERENCES "{users}" /* who */ ("id")',
+                )
+            )
+        with self.assertLogs("walls.guardian_tables", "WARNING") as logs:
+            cascade()
+        self.assertIn(table, logs.output[0])
+        self.assertEqual(guardian_tables.blocking_deletes(connection), [table])
 
     @skipUnless(connection.vendor == "postgresql", "PostgreSQL has schemas")
     def test_tables_in_a_schema_of_their_own(self):
@@ -285,7 +306,8 @@ class LeftoverTablesTests(TransactionTestCase):
         self.assertIn("guardian_userobjectpermission", issue.msg)
         self.assertIn("guardian_groupobjectpermission", issue.msg)
         self.assertIn("--database default --yes", issue.hint)
-        self.assertIn("migrate walls 0002", issue.hint)
+        # Nothing that unapplies migrations: a project's own may depend on them.
+        self.assertNotIn("migrate", issue.hint)
         # With guardian installed its own models take care of their rows.
         with mock.patch.object(apps, "is_installed", return_value=True):
             self.assertEqual(self.warnings(applied=3), [])
@@ -296,12 +318,16 @@ class LeftoverTablesTests(TransactionTestCase):
             # The project hears of it from ``migrate``...
             with self.assertLogs("walls.guardian_tables", "WARNING") as logs:
                 cascade()
-            self.assertIn("walls_drop_guardian_tables --yes", logs.output[0])
+            self.assertIn("--database default --yes", logs.output[0])
             self.assertEqual(definition(), original)
             # ...and from the check, once the rows are safe with Walls.
             self.assertEqual(self.warnings(applied=1), [])
             (issue,) = self.warnings(applied=2)
-            self.assertNotIn("migrate walls 0002", issue.hint)
+            self.assertIn("--database default --yes", issue.hint)
+            # With guardian installed there is nothing wrong, nor to drop.
+            with mock.patch.object(apps, "is_installed", return_value=True):
+                with self.assertNoLogs("walls.guardian_tables", "WARNING"):
+                    cascade()
             with self.assertNoLogs("walls.guardian_tables", "WARNING"):
                 restore()
 

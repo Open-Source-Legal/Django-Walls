@@ -122,6 +122,27 @@ def test_accounts_can_be_deleted_after_the_switch(project):
         "walls", "report([refused(user('alice')), refused(group('staff'))])"
     ) == [True, True]
 
+    # Forward, back to the keys guardian made, and forward again.
+    for target, refusal in (("0003", False), ("0002", True), ("0003", False)):
+        project.manage("walls", "migrate", "-v0", "walls", target)
+        assert (
+            project.run(
+                "walls",
+                """
+somebody = User.objects.create_user(f"temp-{User.objects.count()}")
+with connection.cursor() as cursor:
+    cursor.execute(
+        "INSERT INTO guardian_userobjectpermission "
+        "(object_pk, content_type_id, permission_id, user_id) "
+        "SELECT '77', content_type_id, permission_id, %s "
+        "FROM guardian_userobjectpermission WHERE object_pk <> '77' LIMIT 1",
+        [somebody._meta.pk.get_db_prep_value(somebody.pk, connection)],
+    )
+report(refused(somebody))
+""",
+            )
+            is refusal
+        )
     project.manage("walls", "migrate", "-v0")
     assert "walls.W003" not in project.stderr
     assert "walls.W003" not in project.manage("walls", "check", "--database=default")

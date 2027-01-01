@@ -17,16 +17,21 @@ import logging
 import re
 from typing import Any
 
+from django.apps import apps
+
 TABLES = ("guardian_userobjectpermission", "guardian_groupobjectpermission")
 
 #: Databases whose foreign keys :func:`set_cascade` knows how to change.
 SUPPORTED_VENDORS = ("postgresql", "sqlite")
 
 # One name, in any of the ways SQLite lets it be quoted.
-_NAME = r"""(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|'(?:[^']|'')+'|\[[^\]]+\]|\w+)"""
-_ON_DELETE = r"\s+ON\s+DELETE\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+(?:NULL|DEFAULT))"
+_NAME = r"""(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|'(?:[^']|'')+'|\[[^\]]+\]|\w+\b)"""
+_ON_DELETE = (
+    r"\s*\bON\s+DELETE\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+(?:NULL|DEFAULT))"
+)
 _SQLITE_REFERENCE = re.compile(
-    rf"(\bREFERENCES\s*{_NAME}(?:\s*\(\s*{_NAME}\s*\))?)"
+    rf"(\bREFERENCES(?:\s+|(?=[\"'`\[])){_NAME}(?:\s*\(\s*{_NAME}\s*\))?)"
+    r"(?!\s*(?:\(|/\*|--))"  # something in between that is not understood here
     rf"((?:{_ON_DELETE}|\s+ON\s+UPDATE\s+\w+(?:\s+(?:NULL|DEFAULT|ACTION))?"
     r"|\s+MATCH\s+\w+)*)",
     re.IGNORECASE,
@@ -66,12 +71,15 @@ def set_cascade(schema_editor: Any, cascade: bool) -> None:
     tables = present(connection)
     if connection.vendor in SUPPORTED_VENDORS:
         _change_keys(schema_editor, tables, cascade)
-    if cascade and (left := blocking_deletes(connection)):
+    if not cascade or apps.is_installed("guardian"):
+        return
+    if left := blocking_deletes(connection):
         logger.warning(
             "The foreign keys of %s were not changed. Deleting a user, group, "
             "permission or content type that a row there refers to fails until "
-            "you run 'manage.py walls_drop_guardian_tables --yes'.",
+            "you run 'manage.py walls_drop_guardian_tables --database %s --yes'.",
             " and ".join(left),
+            connection.alias,
         )
 
 
