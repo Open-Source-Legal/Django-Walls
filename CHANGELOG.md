@@ -50,10 +50,11 @@ Fixed:
   `party_added` or `object_protected` event for what joined. While wall changes
   are audited, saving an existing row costs two or three more queries, and some
   more when there is something to record.
-- The audit events of a wall in another database than the default one
-  (`save(using=...)`) went to the default database, and linked to whatever had
-  the same keys there. They now go where the wall is, unless a database router
-  has a place for `AuditEvent`.
+- Saving or deleting a wall, party or protected object in another database than
+  the default one (`save(using=...)`) wrote its audit event to the default
+  database, where it failed or linked to whatever had the same keys. The event
+  is now stored next to the row, unless a database router has a place for
+  `AuditEvent`. An actor from a different database is named, not linked.
 
 ## 0.2.0 (2026-12-22)
 

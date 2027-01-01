@@ -70,9 +70,18 @@ def _text(value: Any) -> str:
     return str(value)[:255] if value is not None else ""
 
 
-def _base() -> dict[str, Any]:
+def _base(about: Any = None) -> dict[str, Any]:
+    """Who did it. Events about a row are stored near it (see ``database``): an
+    actor from another database is named there, as a link would be to whoever
+    has the same key."""
     who = current_actor()
-    return {"actor": who, "actor_repr": _text(who)}
+    near = (
+        who is None
+        or about is None
+        or who._state.db is None
+        or router.allow_relation(who, about)
+    )
+    return {"actor": who if near else None, "actor_repr": _text(who)}
 
 
 def _principal(field: str, principal: Any) -> dict[str, Any]:
@@ -168,7 +177,7 @@ def record_wall(wall: Any, action: str, detail: dict[str, Any] | None = None) ->
     fields = _wall(wall)
     if action == AuditEvent.Action.WALL_DELETED:
         fields["wall_id"] = None  # the row is going away
-    event = AuditEvent(action=action, detail=detail or {}, **fields, **_base())
+    event = AuditEvent(action=action, detail=detail or {}, **fields, **_base(wall))
     _write([event], about=wall)
 
 
@@ -186,13 +195,14 @@ def record_wall_parties(
     from walls.models import AuditEvent
 
     action = AuditEvent.Action.PARTY_ADDED if added else AuditEvent.Action.PARTY_REMOVED
-    base = {**_wall(wall), **_base()}
+    about = parties[0] if parties else None
+    base = {**_wall(wall), **_base(about)}
     _write(
         [
             AuditEvent(action=action, **_party_fields(party, wall.kind, link), **base)
             for party in parties
         ],
-        about=parties[0] if parties else None,
+        about=about,
     )
 
 
@@ -237,7 +247,8 @@ def record_wall_objects(
         if added
         else AuditEvent.Action.OBJECT_RELEASED
     )
-    base = {**_wall(wall), **_base()}
+    about = rows[0] if rows else None
+    base = {**_wall(wall), **_base(about)}
     _write(
         [
             AuditEvent(
@@ -249,5 +260,5 @@ def record_wall_objects(
             )
             for row in rows
         ],
-        about=rows[0] if rows else None,
+        about=about,
     )
