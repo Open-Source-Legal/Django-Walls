@@ -19,7 +19,7 @@ from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
-from parity.harness import divergences, engine
+from parity.harness import divergences, engine, reference
 from parity.harness.probes import compare, stored_rows
 from parity.harness.sides import GUARDIAN, WALLS, auto_prefetch
 from parity.harness.world import World, WorldSpec, create_user, users_named
@@ -283,6 +283,19 @@ def test_a_check_without_an_object_costs_no_query(django_assert_num_queries):
         assert guardian_backend.has_perm(visitor, "parityapp.view_case") is False
 
 
+def test_a_mixed_list_with_a_foreign_permission_is_refused_either_way(user, group):
+    """Two things are wrong, and each library names the one it meets first."""
+    case = app.Case.objects.create()
+    foreign = Permission.objects.get(codename="view_folder")
+    with pytest.raises(ValueError), transaction.atomic():
+        g.assign_perm(foreign, [user, group], case)
+    with pytest.raises(ValidationError), transaction.atomic():
+        w.assign_perm(foreign, [user, group], case)
+    for side in (GUARDIAN, WALLS):
+        for kind in ("user", "group"):
+            assert not side.perm_model(kind, case).objects.exists(), side
+
+
 # ------------------------------------------------- the reference stands in
 def test_where_guardian_cannot_answer_the_reference_still_catches_a_wrong_answer():
     """django-guardian is made to fail here (as it does on PostgreSQL for
@@ -330,6 +343,73 @@ def test_where_guardian_cannot_answer_the_reference_still_catches_a_wrong_answer
         ):
             failure = engine.run(spec, ops, final_probes=[probe])
     assert failure is not None and "the reference says" in failure.report()
+
+
+def test_the_reference_knows_that_a_slice_cannot_be_filtered():
+    """On PostgreSQL django-guardian can fail with ``DataError`` before it gets
+    to the ``TypeError`` both libraries raise otherwise."""
+    from unittest import mock
+
+    import guardian.shortcuts
+    from django.db import DataError
+
+    import walls.shortcuts
+
+    spec = WorldSpec(models=("doc",), users=2, groups=1, objects=2)
+    ops = [
+        ("assign", ("s", "view_doc"), ("u", 1), ("o", "doc", 0)),
+        ("flag", 2, "is_superuser", True),
+    ]
+
+    def probe(user, post="keys"):
+        names = ("many", ("view_doc", "change_doc"))
+        flags = (True, False, True, True)
+        return ("gofu", ("u", user), names, ("qs", "doc", "sliced", ()), flags, post)
+
+    # Both libraries, and the reference with them: an error for one who would
+    # need filtering, whatever was asked of the result, and all for a superuser.
+    for question in (probe(1), probe(1, "count"), probe(2)):
+        assert engine.run(spec, ops, final_probes=[question]) is None
+
+    def refuse(*args, **kwargs):
+        raise DataError("invalid input syntax for type uuid")
+
+    def nothing(user, perms, klass=None, **kwargs):
+        return app.Doc.objects.none()
+
+    with (
+        mock.patch.object(guardian.shortcuts, "get_objects_for_user", refuse),
+        mock.patch.object(divergences, "guardian_cannot_answer", lambda *a: "made up"),
+    ):
+        assert engine.run(spec, ops, final_probes=[probe(1)]) is None
+        assert engine.run(spec, ops, final_probes=[probe(2)]) is None
+        # A Walls that swallowed the error would be caught, for both users.
+        with mock.patch.object(walls.shortcuts, "get_objects_for_user", nothing):
+            for user in (1, 2):
+                failure = engine.run(spec, ops, final_probes=[probe(user)])
+                assert failure is not None and "reference says" in failure.report()
+
+
+def test_the_reference_knows_codenames_of_another_model():
+    """Without an app label a codename is not looked up: nobody holds it on
+    this model. With one, both libraries refuse the question."""
+    world = World.build(WorldSpec(models=("doc",), users=1, groups=0, objects=2))
+    for side in (GUARDIAN, WALLS):
+        side.shortcuts.assign_perm("view_doc", world.user(1), world.obj("doc", 0))
+    world.touch()
+    first = {world.pk("doc", 0)}
+    for names, any_perm, wanted in (
+        (("change_label",), False, set()),
+        (("view_doc", "change_label"), False, set()),
+        (("view_doc", "change_label"), True, {str(pk) for pk in first}),
+        (("change_label", "parityapp.view_doc"), True, {str(pk) for pk in first}),
+        (("parityapp.view_doc", "change_label"), True, None),
+        (("parityapp.change_label",), True, None),
+    ):
+        flags = (True, any_perm, True, True)
+        probe = ("gofu", ("u", 1), ("many", names), ("model", "doc"), flags, "keys")
+        assert reference.expected(world, probe) == wanted, names
+        assert compare(world, probe) is None, names
 
 
 # ------------------------------------------- manager-klass-returns-queryset
@@ -451,6 +531,11 @@ def test_steering_is_limited_to_the_documented_cases():
     foreign = ("p", "folder", "view_folder")
     assert steer(world, ("assign", foreign, ("u", 1), ("ol", "case", (0,))))
     assert steer(world, ("assign", foreign, ("ul", (1,)), case))
+    # A list that mixes users and groups is a bulk grant too; revoking has no
+    # such check in either library.
+    assert steer(world, ("assign", foreign, ("bad", "mixed"), case))
+    assert not steer(world, ("assign", ("s", "view_case"), ("bad", "mixed"), case))
+    assert not steer(world, ("remove", foreign, ("bad", "mixed"), case))
     assert not steer(world, ("assign", foreign, ("u", 1), case))  # both validate
     assert not steer(world, ("remove", foreign, ("u", 1), ("ol", "case", (0,))))
     assert steer(world, ("assign", ("s", "view_case"), ("ul", (1,)), ("new", "case")))
