@@ -213,7 +213,7 @@ class Wall(_Reported):
             return []
         with _together(WallParty) as using:
             created = WallParty.objects.bulk_create(new)
-            audit.record_wall_parties(self, created, added=True)
+            audit.record_wall_parties(self, created, added=True, using=using)
             send_walls_changed(self, AuditEvent.Action.PARTY_ADDED, using)
         return created
 
@@ -234,7 +234,7 @@ class Wall(_Reported):
         with _together(WallParty) as using:
             with recorded_by_caller(self.pk):
                 WallParty.objects.filter(pk__in=[row.pk for row in doomed]).delete()
-            audit.record_wall_parties(self, doomed, added=False)
+            audit.record_wall_parties(self, doomed, added=False, using=using)
             send_walls_changed(self, AuditEvent.Action.PARTY_REMOVED, using)
         return len(doomed)
 
@@ -266,7 +266,7 @@ class Wall(_Reported):
             return []
         with _together(WallObject) as using:
             created = WallObject.objects.bulk_create(new)
-            audit.record_wall_objects(self, created, added=True)
+            audit.record_wall_objects(self, created, added=True, using=using)
             send_walls_changed(self, AuditEvent.Action.OBJECT_PROTECTED, using)
         return created
 
@@ -288,7 +288,7 @@ class Wall(_Reported):
         with _together(WallObject) as using:
             with recorded_by_caller(self.pk):
                 WallObject.objects.filter(pk__in=[row.pk for row in doomed]).delete()
-            audit.record_wall_objects(self, doomed, added=False)
+            audit.record_wall_objects(self, doomed, added=False, using=using)
             send_walls_changed(self, AuditEvent.Action.OBJECT_RELEASED, using)
         return len(doomed)
 

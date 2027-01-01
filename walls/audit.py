@@ -19,7 +19,7 @@ code with :func:`actor`, or for every request by installing
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -70,18 +70,18 @@ def _text(value: Any) -> str:
     return str(value)[:255] if value is not None else ""
 
 
-def _base(about: Any = None) -> dict[str, Any]:
-    """Who did it. Events about a row are stored near it (see ``database``): an
+def _base(near: Any = None) -> dict[str, Any]:
+    """Who did it. Events about a wall are stored near it (see ``placed``): an
     actor from another database is named there, as a link would be to whoever
     has the same key."""
     who = current_actor()
-    near = (
+    linked = (
         who is None
-        or about is None
+        or near is None
         or who._state.db is None
-        or router.allow_relation(who, about)
+        or router.allow_relation(who, near)
     )
-    return {"actor": who if near else None, "actor_repr": _text(who)}
+    return {"actor": who if linked else None, "actor_repr": _text(who)}
 
 
 def _principal(field: str, principal: Any) -> dict[str, Any]:
@@ -90,21 +90,32 @@ def _principal(field: str, principal: Any) -> dict[str, Any]:
     return {field: principal, "principal_repr": _text(principal)}
 
 
-def database(row: Any) -> str:
-    """Where the events about ``row`` go: where a router says, or else to the
-    database ``row`` is in, as the links would lead astray in any other."""
+def placed(wall: Any, using: str | None) -> Any:
+    """``wall`` as the row in the database ``using`` that a change was made to,
+    for a router to judge. The instance at hand may come from another one."""
+    from walls.models import Wall
+
+    near = Wall(pk=wall.pk)
+    near._state.db = using or wall._state.db
+    near._state.adding = False
+    return near
+
+
+def database(near: Any) -> str:
+    """Where the events about a wall go: where a router says, or else to the
+    database it is in, as the links would lead astray in any other."""
     from walls.models import AuditEvent
 
-    return router.db_for_write(AuditEvent, instance=row)
+    return router.db_for_write(AuditEvent, instance=near)
 
 
-def _write(events: list[Any], about: Any = None) -> None:
+def _write(events: list[Any], near: Any = None) -> None:
     if events:
         from walls.models import AuditEvent
 
         events_in = AuditEvent.objects
-        if about is not None:
-            events_in = events_in.using(database(about))
+        if near is not None:
+            events_in = events_in.using(database(near))
         events_in.bulk_create(events)
 
 
@@ -169,7 +180,12 @@ def _wall(wall: Any) -> dict[str, Any]:
     return {"wall_id": wall.pk, "wall_name": _text(wall.name)}
 
 
-def record_wall(wall: Any, action: str, detail: dict[str, Any] | None = None) -> None:
+def record_wall(
+    wall: Any,
+    action: str,
+    detail: dict[str, Any] | None = None,
+    using: str | None = None,
+) -> None:
     if not walls_enabled():
         return
     from walls.models import AuditEvent
@@ -177,12 +193,18 @@ def record_wall(wall: Any, action: str, detail: dict[str, Any] | None = None) ->
     fields = _wall(wall)
     if action == AuditEvent.Action.WALL_DELETED:
         fields["wall_id"] = None  # the row is going away
-    event = AuditEvent(action=action, detail=detail or {}, **fields, **_base(wall))
-    _write([event], about=wall)
+    near = placed(wall, using)
+    event = AuditEvent(action=action, detail=detail or {}, **fields, **_base(near))
+    _write([event], near)
 
 
 def record_wall_parties(
-    wall: Any, parties: Sequence[Any], *, added: bool, link: bool = True
+    wall: Any,
+    parties: Iterable[Any],
+    *,
+    added: bool,
+    link: bool = True,
+    using: str | None = None,
 ) -> None:
     """Record parties joining or leaving a wall.
 
@@ -195,14 +217,14 @@ def record_wall_parties(
     from walls.models import AuditEvent
 
     action = AuditEvent.Action.PARTY_ADDED if added else AuditEvent.Action.PARTY_REMOVED
-    about = parties[0] if parties else None
-    base = {**_wall(wall), **_base(about)}
+    near = placed(wall, using)
+    base = {**_wall(wall), **_base(near)}
     _write(
         [
             AuditEvent(action=action, **_party_fields(party, wall.kind, link), **base)
             for party in parties
         ],
-        about=about,
+        near,
     )
 
 
@@ -235,7 +257,12 @@ def _party_fields(party: Any, kind: str, link: bool) -> dict[str, Any]:
 
 
 def record_wall_objects(
-    wall: Any, rows: Sequence[Any], *, added: bool, link: bool = True
+    wall: Any,
+    rows: Iterable[Any],
+    *,
+    added: bool,
+    link: bool = True,
+    using: str | None = None,
 ) -> None:
     """Record objects going behind, or coming out from behind, a wall."""
     if not walls_enabled():
@@ -247,8 +274,8 @@ def record_wall_objects(
         if added
         else AuditEvent.Action.OBJECT_RELEASED
     )
-    about = rows[0] if rows else None
-    base = {**_wall(wall), **_base(about)}
+    near = placed(wall, using)
+    base = {**_wall(wall), **_base(near)}
     _write(
         [
             AuditEvent(
@@ -260,5 +287,5 @@ def record_wall_objects(
             )
             for row in rows
         ],
-        about=about,
+        near,
     )

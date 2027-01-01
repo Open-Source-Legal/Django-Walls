@@ -508,6 +508,27 @@ class EditedRowTests(WallsTestCase):
             ],
         )
 
+    def test_a_receiver_that_clones_the_row(self):
+        """...and leaves the instance to be the clone."""
+
+        def clone(sender, instance, **kwargs):
+            if instance.wall_id == self.wall.pk:
+                instance.pk, instance.wall = None, self.other
+                instance.save()
+
+        self.party.user = self.outsider
+        with self.receiver(post_save, clone, first=True):
+            self.party.save()
+        bob = str(self.outsider)
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_ADDED, "Two", bob),
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "One", bob),
+            ],
+        )
+
     def test_a_receiver_that_deletes_the_row(self):
         def delete(sender, instance, **kwargs):
             WallParty.objects.filter(pk=instance.pk).delete()
@@ -798,6 +819,10 @@ class EditedRowOnASecondDatabaseTests(TestCase):
             party.user = bob
             party.save()
             party.delete()
+            types = ContentType.objects.db_manager("other")
+            WallObject.objects.using("other").create(
+                wall=wall, content_type=types.get_for_model(Matter), object_pk="1"
+            )
             wall.delete()
         events = AuditEvent.objects.using("other").order_by("id")
         self.assertEqual(
@@ -808,6 +833,7 @@ class EditedRowOnASecondDatabaseTests(TestCase):
                 A.PARTY_REMOVED,
                 A.PARTY_ADDED,
                 A.PARTY_REMOVED,
+                A.OBJECT_PROTECTED,
                 A.WALL_DELETED,
             ],
         )
@@ -815,6 +841,53 @@ class EditedRowOnASecondDatabaseTests(TestCase):
             {(event.actor_id, event.actor_repr) for event in events},
             {(None, str(boss))},
         )
+
+    @override_settings(DATABASE_ROUTERS=["walls.tests.test_audit.ReadsFromReplica"])
+    def test_an_actor_read_from_a_replica_is_linked(self):
+        boss = make_user("boss")
+        boss._state.db = "other"  # as the router has it read
+        with audit.actor(boss):
+            Wall.objects.create(name="Near")
+        self.assertEqual(AuditEvent.objects.using("default").get().actor_id, boss.pk)
+
+    def test_deleting_elsewhere_what_was_loaded_here(self):
+        near = Wall.objects.create(name="Near")
+        Wall.objects.using("other").create(pk=near.pk, name="Far")
+        alice = make_user("alice")
+        type(alice).objects.using("other").create(pk=alice.pk, username="far-a")
+        party = WallParty.objects.create(wall=near, user=alice)
+        WallParty.objects.using("other").create(
+            pk=party.pk, wall_id=near.pk, user_id=alice.pk
+        )
+        before = trail()
+        AuditEvent.objects.using("other").all().delete()
+        party.delete(using="other")
+        near.delete(using="other")
+        self.assertEqual(
+            [action for action, *_ in trail("other")],
+            [A.PARTY_REMOVED, A.WALL_DELETED],
+        )
+        # Here, nothing happened, and the events still point at the wall.
+        self.assertEqual(trail(), before)
+        self.assertFalse(AuditEvent.objects.filter(wall=None).exists())
+
+    def test_a_receiver_that_mirrors_to_another_database(self):
+        def mirror(sender, instance, using, **kwargs):
+            if using == "default":
+                instance.save(using="other")
+
+        wall = Wall(name="Mirrored")
+        ours = post_save.receivers
+        post_save.receivers = []
+        post_save.connect(mirror, sender=Wall)
+        post_save.receivers += ours
+        post_save.sender_receivers_cache.clear()
+        try:
+            wall.save()
+        finally:
+            post_save.disconnect(mirror, sender=Wall)
+        for alias in ("default", "other"):
+            self.assertEqual(trail(alias), [(A.WALL_CREATED, "Mirrored", "")])
 
     @override_settings(DATABASE_ROUTERS=["walls.tests.test_audit.EventsOnOther"])
     def test_a_router_has_a_place_for_events(self):

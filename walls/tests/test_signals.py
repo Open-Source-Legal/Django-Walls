@@ -854,10 +854,10 @@ class AutocommitTests(OnlyOurReceivers, TransactionTestCase):
         ready = []
         write = audit._write
 
-        def fail(events, **kwargs):
+        def fail(events, *args):
             if ready and events:
                 raise ConnectionError("the audit trail is full")
-            write(events, **kwargs)
+            write(events, *args)
 
         changes = self.changes
 

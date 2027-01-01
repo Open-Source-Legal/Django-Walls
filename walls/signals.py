@@ -124,7 +124,7 @@ def wall_saved(
     action = (
         AuditEvent.Action.WALL_CREATED if created else AuditEvent.Action.WALL_UPDATED
     )
-    audit.record_wall(instance, action, _snapshot(instance))
+    audit.record_wall(instance, action, _snapshot(instance), using)
     send_walls_changed(instance, action, using)
 
 
@@ -133,9 +133,10 @@ def wall_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
 
     # Events written while the wall was being torn down must not keep
     # pointing at it; their ``wall_name`` still identifies it.
-    events = AuditEvent.objects.using(audit.database(instance))
+    events = AuditEvent.objects.using(audit.database(audit.placed(instance, using)))
     events.filter(wall_id=instance.pk).update(wall=None)
-    audit.record_wall(instance, AuditEvent.Action.WALL_DELETED, _snapshot(instance))
+    action = AuditEvent.Action.WALL_DELETED
+    audit.record_wall(instance, action, _snapshot(instance), using)
     send_walls_changed(instance, AuditEvent.Action.WALL_DELETED, using)
 
 
@@ -157,6 +158,7 @@ def wall_permissions_changed(
         instance,
         AuditEvent.Action.WALL_UPDATED,
         {"permissions": action.removeprefix("post_"), "codenames": codenames},
+        using,
     )
     send_walls_changed(instance, AuditEvent.Action.WALL_UPDATED, using)
 
@@ -216,11 +218,13 @@ def remember_row(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
     instance._walls_before = rows.first()
 
 
-def _noted(instance: Any) -> Any:
-    """The row as it was before the save, if that is the row that was saved."""
+def _noted(instance: Any, created: bool) -> Any:
+    """The row as it was before the save, if it was that row that was saved."""
     before = instance.__dict__.pop("_walls_before", None)
-    if before is None:
-        return None
+    if before is None or not created:
+        return before
+    # A new row all the same: a ``pre_save`` receiver gave it another key, or it
+    # is a child row for a parent row that was there.
     key = before._meta.pk
     saved = key.to_python(getattr(instance, key.attname))
     return before if saved == before.pk else None
@@ -262,7 +266,7 @@ def _record_edit(before: Any, using: str, record: Any, names: Any) -> None:
                     related = Wall(pk=pk, kind="")
                 if related is not None:
                     field.set_cached_value(row, related)
-        record(row.wall, [row], added=added)
+        record(row.wall, [row], added=added, using=using)
 
 
 def _announce_edit(instance: Any, before: Any, using: str) -> None:
@@ -285,10 +289,10 @@ def party_saved(
 ) -> None:
     from walls.models import AuditEvent
 
-    before = _noted(instance)
+    before = _noted(instance, created)
     record = audit.record_wall_parties
     if created and before is None:
-        record(instance.wall, [instance], added=True)
+        record(instance.wall, [instance], added=True, using=using)
     else:  # also a new child row for a parent row that was there
         _record_edit(before, using, record, ("user", "group"))
     if created:
@@ -303,7 +307,9 @@ def party_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> None
     wall = _surviving_wall(instance, using)
     if wall is not None:
         # The user or group may be the thing being deleted: do not link to it.
-        audit.record_wall_parties(wall, [instance], added=False, link=False)
+        audit.record_wall_parties(
+            wall, [instance], added=False, link=False, using=using
+        )
         send_walls_changed(wall, AuditEvent.Action.PARTY_REMOVED, using)
 
 
@@ -313,10 +319,10 @@ def object_saved(
 ) -> None:
     from walls.models import AuditEvent
 
-    before = _noted(instance)
+    before = _noted(instance, created)
     record = audit.record_wall_objects
     if created and before is None:
-        record(instance.wall, [instance], added=True)
+        record(instance.wall, [instance], added=True, using=using)
     else:  # also a new child row for a parent row that was there
         _record_edit(before, using, record, ("content_type", "object_pk"))
     if created:
@@ -330,7 +336,9 @@ def object_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> Non
 
     wall = _surviving_wall(instance, using)
     if wall is not None:
-        audit.record_wall_objects(wall, [instance], added=False, link=False)
+        audit.record_wall_objects(
+            wall, [instance], added=False, link=False, using=using
+        )
         send_walls_changed(wall, AuditEvent.Action.OBJECT_RELEASED, using)
 
 
