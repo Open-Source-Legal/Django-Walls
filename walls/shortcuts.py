@@ -262,6 +262,73 @@ def _only_perms(
     return rows.filter(permission_id__in=ids)
 
 
+def _holders_q(user_rows: QuerySet, group_rows: QuerySet | None) -> Q:
+    """``Q`` on users named by ``user_rows`` or in a group of ``group_rows``."""
+    # A single IN over a UNION ALL lets the database start from the grants.
+    holder_ids = user_rows.values("user_id")
+    if group_rows is not None:
+        holder_ids = holder_ids.union(
+            group_member_ids(group_rows.values("group_id")), all=True
+        )
+    return Q(pk__in=holder_ids)
+
+
+def _unwalled_holders_q(
+    ring: barriers.WallRing,
+    ctype: Any,
+    user_rows: QuerySet,
+    group_rows: QuerySet | None,
+    only_with_perms_in: list[str] | None,
+    with_superusers: bool,
+) -> Q:
+    """Users that hold one of the permissions through a grant, or as a
+    superuser, without a wall that takes that permission away.
+
+    Each permission is judged on its own: a grant of one does not help somebody
+    who is walled off from it and may use another one that was not granted.
+    """
+    asked = None if only_with_perms_in is None else set(only_with_perms_in)
+    limited = ring.limited_codenames()
+    if asked is not None:
+        limited = [codenames & asked for codenames in limited if codenames & asked]
+    special = set().union(*limited)
+    ids = registry.permission_ids(ctype, special)
+
+    allowed = Q(pk__in=[])
+    open_to = Q(pk__in=[])  # may use one of the permissions, if they hold it
+    if not asked or asked - special:
+        # Everything that only walls blocking every permission take away.
+        unwalled = ~ring.walled_users_q()
+        rest = {"permission_id__in": list(ids.values())}
+        allowed |= unwalled & _holders_q(
+            user_rows.exclude(**rest),
+            None if group_rows is None else group_rows.exclude(**rest),
+        )
+        if (
+            not special
+            or asked is not None
+            or Permission.objects.filter(content_type=ctype)
+            .exclude(codename__in=special)
+            .exists()
+        ):
+            open_to |= unwalled
+    for codenames in limited:
+        unwalled = ~ring.walled_users_q(next(iter(codenames)))
+        these = {"permission_id__in": [ids[name] for name in codenames if name in ids]}
+        allowed |= unwalled & _holders_q(
+            user_rows.filter(**these),
+            None if group_rows is None else group_rows.filter(**these),
+        )
+        open_to |= unwalled
+
+    # A superuser holds every permission, whichever one was granted.
+    if with_superusers:
+        allowed |= Q(is_superuser=True) & open_to
+    elif group_rows is not None and special:
+        allowed |= Q(is_superuser=True) & open_to & _holders_q(user_rows, group_rows)
+    return allowed
+
+
 def get_users_with_perms(
     obj: Model,
     attach_perms: bool = False,
@@ -275,30 +342,35 @@ def get_users_with_perms(
     Returns a queryset, or with ``attach_perms=True`` a ``{user: [codenames]}``
     dict built with a fixed number of queries.
 
-    Users that an ethical wall keeps away from ``obj`` are left out unless
-    ``respect_walls=False`` (use that to list the stored grants themselves).
+    Users are left out if ethical walls take away every permission they would be
+    listed for: those in ``only_with_perms_in``, or any at all. Use
+    ``respect_walls=False`` to list the stored grants themselves.
     """
+    if only_with_perms_in is not None:
+        only_with_perms_in = list(only_with_perms_in)
     ctype = get_content_type(obj)
     all_user_rows = _obj_rows(get_user_obj_perms_model(obj), ctype, obj)
     all_group_rows = _obj_rows(get_group_obj_perms_model(obj), ctype, obj)
     # ``only_with_perms_in`` narrows who is returned, not what is attached.
     user_rows = _only_perms(all_user_rows, ctype, only_with_perms_in)
     group_rows = _only_perms(all_group_rows, ctype, only_with_perms_in)
-    # A single IN over a UNION ALL lets the database start from the grants.
-    holder_ids = user_rows.values("user_id")
-    if with_group_users:
-        holder_ids = holder_ids.union(
-            group_member_ids(group_rows.values("group_id")), all=True
-        )
-    holders = Q(pk__in=holder_ids)
-    if with_superusers:
-        holders |= Q(is_superuser=True)
-    users = get_user_model().objects.filter(holders)
-
+    groups_counted = group_rows if with_group_users else None
     ring = barriers.WallRing(obj) if respect_walls else None
+    if ring:
+        holders = _unwalled_holders_q(
+            ring,
+            ctype,
+            user_rows,
+            groups_counted,
+            only_with_perms_in,
+            with_superusers,
+        )
+    else:
+        holders = _holders_q(user_rows, groups_counted)
+        if with_superusers:
+            holders |= Q(is_superuser=True)
+    users = get_user_model().objects.filter(holders)
     if not attach_perms:
-        if ring:
-            users = users.exclude(ring.walled_users_q())
         return users
 
     people = list(users)
@@ -342,14 +414,7 @@ def get_users_with_perms(
         else:
             perms = direct[user.pk] | via_group[user.pk]
         if ring:
-            # Left out: somebody a wall keeps away altogether, or whose every
-            # permission a wall takes away. Somebody who simply holds nothing
-            # (an inactive user, say) is listed as without walls.
-            groups = memberships[user.pk]
-            kept = ring.filter_codenames(user, groups, perms)
-            if ring.blocks(user, groups) or (perms and not kept):
-                continue
-            perms = kept
+            perms = ring.filter_codenames(user, memberships[user.pk], perms)
         result[user] = sorted(perms)
     return result
 
