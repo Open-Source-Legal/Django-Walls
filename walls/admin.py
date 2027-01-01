@@ -7,6 +7,7 @@ screens for ethical walls and the audit trail.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from typing import Any
 
@@ -443,6 +444,8 @@ class WallAdmin(admin.ModelAdmin):
         listed = form.base_fields.get("permissions")
         if listed is not None and obj is not None and obj.is_limited:
             if not obj.permissions.exists():
+                # A copy: a form may declare the field and share it.
+                listed = form.base_fields["permissions"] = copy.deepcopy(listed)
                 listed.help_text = _(
                     "The permissions this wall was limited to were deleted, so it "
                     "blocks nothing. Saving it with an empty list does not change "

@@ -8,7 +8,9 @@ import importlib
 import threading
 from unittest import mock
 
+from django import forms
 from django.apps import apps
+from django.contrib import admin
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
@@ -18,6 +20,7 @@ from django.core.management.sql import emit_post_migrate_signal
 from django.db import connection, connections, transaction
 from django.db.models.signals import pre_delete
 from django.test import (
+    RequestFactory,
     TestCase,
     TransactionTestCase,
     override_settings,
@@ -27,6 +30,7 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.urls import reverse
 
 from walls import audit, barriers
+from walls.admin import WallAdmin
 from walls.models import AuditEvent, Wall, WallObject, WallParty
 from walls.shortcuts import (
     assign_perm,
@@ -485,6 +489,16 @@ class ChangedListTests(LimitedWallCase):
         self.assertTrue(Wall.objects.get(pk=wall.pk).is_limited)
         self.assertFalse(Wall.objects.get(pk=full.pk).is_limited)
 
+    def test_marking_is_limited_to_the_walls_in_question(self):
+        seeded = self.write_past_the_field()
+        other = barriers.screen("Other")
+        Wall.permissions.through.objects.create(
+            wall_id=other.pk, permission_id=permission(CHANGE).pk
+        )
+        permission(DELETE).delete()
+        self.assertTrue(Wall.objects.get(pk=seeded.pk).is_limited)
+        self.assertFalse(Wall.objects.get(pk=other.pk).is_limited)
+
     def test_taking_one_of_several_off_a_list_that_was_not_marked(self):
         wall = self.write_past_the_field()
         Wall.permissions.through.objects.create(
@@ -608,6 +622,30 @@ class AdminTests(LimitedWallCase):
         self.assertEqual(
             self.client.get(reverse("admin:walls_wall_add")).status_code, 200
         )
+
+    def test_a_declared_field_keeps_its_own_help_text(self):
+        gone = new_permission("walls-gone")
+        spent = barriers.hold("Spent", [self.acme], [gone])
+        gone.delete()
+
+        class Form(forms.ModelForm):
+            permissions = forms.ModelMultipleChoiceField(
+                Permission.objects.all(), required=False, help_text="Ours"
+            )
+
+        class Admin(WallAdmin):
+            form = Form
+            filter_horizontal = ()
+
+        request = RequestFactory().get("/")
+        request.user = self.boss
+        screens = Admin(Wall, admin.site)
+        texts = [
+            str(screens.get_form(request, obj).base_fields["permissions"].help_text)
+            for obj in (spent, None)
+        ]
+        self.assertIn("blocks nothing", texts[0])
+        self.assertEqual(texts[1], "Ours")
 
     def test_the_list_does_not_ask_for_each_wall(self):
         def queries():
@@ -780,6 +818,14 @@ class SecondDatabaseTests(OnlyOurReceivers, TestCase):
                 for alias in ("other", "default")
             ]
 
+        # Written past the field there, and marked after ``migrate`` there.
+        through = Wall.permissions.through
+        through.objects.using("other").create(wall_id=wall.pk, permission_id=row.pk)
+        emit_post_migrate_signal(verbosity=0, interactive=False, db="default")
+        self.assertEqual(marks(), [False, False])
+        emit_post_migrate_signal(verbosity=0, interactive=False, db="other")
+        self.assertEqual(marks(), [True, False])
+        wall.permissions.clear()
         wall.permissions.add(row)
         self.assertEqual(marks(), [True, False])
         with received(walls_changed) as calls:

@@ -288,7 +288,9 @@ block nothing".
 the list through `wall.permissions` only. Writing to `Wall.permissions.through`
 bypasses the flag: rows added there may leave a wall that widens when they go,
 and deleting them there leaves a wall that blocks nothing. Walls that a data
-migration makes with `apps.get_model()` are marked when `migrate` finishes.
+migration makes with `apps.get_model()` are marked when `migrate` finishes; one
+that loses its only permission to a later migration of the same run blocks
+everything.
 
 **Walls that widened before this was fixed** (up to 0.2.0) look exactly like
 walls that were meant to block everything, so the migration `walls.0004` leaves

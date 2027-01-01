@@ -323,3 +323,14 @@ report([
         )
         == [4, True]
     )
+
+
+@pytest.mark.parametrize("target", ["0003", "zero", None])
+def test_flush_where_walls_are_not_migrated(project, target):
+    """``flush`` tells the receivers of ``post_migrate`` nothing about that."""
+    if target is None:
+        project.manage("walls", "migrate", "-v0", "auth")
+    else:
+        project.manage("walls", "migrate", "-v0")
+        project.manage("walls", "migrate", "-v0", "walls", target)
+    project.manage("walls", "flush", "-v0", "--no-input")

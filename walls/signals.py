@@ -250,35 +250,37 @@ def remember_limited_walls(
             mark_limited_walls(using, list(walls))
 
 
-def mark_limited_walls(
-    using: str, wall_ids: Any = None, wall_model: Any = None
-) -> None:
+def mark_limited_walls(using: str, wall_ids: Any = None) -> None:
     """Mark walls that list permissions and are not marked as limited yet."""
     from walls.models import Wall
 
-    wall_model = wall_model or Wall
-    listed = wall_model.permissions.through._base_manager.using(using)
+    listed = _listed(using)
     if wall_ids is not None:
         listed = listed.filter(wall_id__in=wall_ids)
-    wall_model._base_manager.using(using).filter(
+    Wall._base_manager.using(using).filter(
         is_limited=False, pk__in=listed.values("wall_id")
     ).update(is_limited=True)
 
 
-def mark_walls_of_migrations(
-    sender: Any, using: str, apps: Any = apps, **kwargs: Any
-) -> None:
+def mark_walls_of_migrations(sender: Any, using: str, **kwargs: Any) -> None:
     """After ``migrate``: a data migration that makes walls uses models that
-    send no signals to the receivers here."""
-    from django.db import router
+    send no signals to the receivers here.
 
-    try:
-        wall_model = apps.get_model("walls", "Wall")
-    except LookupError:  # migrated to zero
-        return
-    fields = {field.name for field in wall_model._meta.get_fields()}
-    if "is_limited" in fields and router.allow_migrate_model(using, wall_model):
-        mark_limited_walls(using, wall_model=wall_model)
+    ``flush`` sends this too, and neither says whether this database has the
+    column: Walls may be migrated to an earlier state, elsewhere or not at all.
+    """
+    from django.db import connections
+
+    from walls.models import Wall
+
+    table = Wall._meta.db_table
+    connection = connections[using]
+    with connection.cursor() as cursor:
+        if table not in connection.introspection.table_names(cursor):
+            return
+        columns = connection.introspection.get_table_description(cursor, table)
+    if "is_limited" in {column.name for column in columns}:
+        mark_limited_walls(using)
 
 
 def report_limited_walls(
