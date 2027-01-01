@@ -519,6 +519,12 @@ def _compare_lists(
     of the documented ways.
     """
     wanted = reference.expected(world, probe)
+    if isinstance(wanted, tuple):  # an error, whatever is done with the result
+        if ours != wanted:
+            return Disagreement(probe, ("the reference says", wanted), ours)
+        if theirs == ours or divergences.guardian_cannot_answer(world, probe, theirs):
+            return None
+        return Disagreement(probe, theirs, ours)
     if theirs == ours:
         if wanted is not None and theirs[0] in ("keys", "values", "ordered"):
             if sorted(theirs[1]) != sorted(wanted):

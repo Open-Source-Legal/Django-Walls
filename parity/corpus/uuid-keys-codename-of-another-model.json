@@ -1,0 +1,59 @@
+{
+ "note": "PostgreSQL: guardian can fail with DataError where the right answer is nothing at all. The reference had no answer for a codename of another model.",
+ "spec": {
+  "models": [
+   "filing",
+   "doc",
+   "hybrid"
+  ],
+  "users": 3,
+  "groups": 2,
+  "objects": 2,
+  "key_offset": 11
+ },
+ "ops": [
+  [
+   "assign",
+   [
+    "s",
+    "view_filing"
+   ],
+   [
+    "g",
+    0
+   ],
+   [
+    "o",
+    "filing",
+    1
+   ]
+  ]
+ ],
+ "probes": [
+  [
+   "gofu",
+   [
+    "anon"
+   ],
+   [
+    "one",
+    "change_label"
+   ],
+   [
+    "qs",
+    "doc",
+    "subset",
+    [
+     1
+    ]
+   ],
+   [
+    true,
+    false,
+    false,
+    false
+   ],
+   "chain"
+  ]
+ ]
+}

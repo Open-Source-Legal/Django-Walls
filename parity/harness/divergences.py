@@ -216,7 +216,8 @@ def _is_bulk_target(target: tuple) -> bool:
 
 
 def _is_bulk_ident(ident: tuple) -> bool:
-    return ident[0] in ("ul", "uq", "gl", "gq")
+    # A list of a user and a group goes down the same path as a proper one.
+    return ident[0] in ("ul", "uq", "gl", "gq") or ident == ("bad", "mixed")
 
 
 def _parts(op: tuple) -> tuple[str, tuple, tuple, tuple] | None:

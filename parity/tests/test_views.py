@@ -37,16 +37,37 @@ def a_world(seed: str) -> World:
     inactive user: enough for every kind of answer to occur."""
     chooser = RandomChooser(seed)
     world = World.build(SPEC)
+    superuser, inactive, active = (
+        chooser.boolean(),
+        chooser.integer(1, 3),
+        chooser.boolean(0.7),
+    )
+    # User 2 may see every case, unless it is the one who is inactive: then
+    # somebody else has to be let through.
+    others = [1] if inactive == 2 else []
     history = opening_moves(SPEC, chooser, 14) + [
-        ("assign", ("s", f"{APP}.view_case"), ("u", 2), ("none",)),
+        *(
+            ("assign", ("s", f"{APP}.view_case"), ("u", holder), ("none",))
+            for holder in [2, *others]
+        ),
         ("assign", ("s", f"{APP}.change_folder"), ("g", 0), ("none",)),
-        ("flag", 3, "is_superuser", chooser.boolean()),
-        ("flag", chooser.integer(1, 3), "is_active", chooser.boolean(0.7)),
+        ("flag", 3, "is_superuser", superuser),
+        ("flag", inactive, "is_active", active),
     ]
     for op in history:
         outcomes = ops_module.apply(world, op)
         assert outcomes is None or outcomes[0] == outcomes[1], (op, outcomes)
     return world
+
+
+def test_every_world_lets_somebody_through():
+    """Otherwise the tests below compare refusals only."""
+    for number in range(60):
+        with transaction.atomic():
+            world = a_world(f"{SEED}:somebody:{number}")
+            users = [world.user(ref[1]) for ref in USERS if ref[0] == "u"]
+            assert any(u.is_active and u.has_perm(f"{APP}.view_case") for u in users)
+            transaction.set_rollback(True)
 
 
 def user_for(world: World, ref: tuple):

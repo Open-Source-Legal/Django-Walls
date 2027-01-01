@@ -1,0 +1,67 @@
+{
+ "note": "PostgreSQL: guardian fails with DataError before it finds that a slice cannot be filtered, which is what Walls reports. The reference had no answer for slices.",
+ "spec": {
+  "models": [
+   "doc",
+   "folder"
+  ],
+  "users": 3,
+  "groups": 3,
+  "objects": 3,
+  "key_offset": 16
+ },
+ "ops": [
+  [
+   "assign",
+   [
+    "s",
+    "add_folder"
+   ],
+   [
+    "gq",
+    [
+     2,
+     0,
+     1
+    ]
+   ],
+   [
+    "o",
+    "folder",
+    0
+   ]
+  ]
+ ],
+ "probes": [
+  [
+   "gofu",
+   [
+    "u",
+    3
+   ],
+   [
+    "many",
+    [
+     "sign_doc",
+     "add_doc",
+     "change_doc"
+    ]
+   ],
+   [
+    "qs",
+    "doc",
+    "sliced",
+    [
+     2
+    ]
+   ],
+   [
+    true,
+    false,
+    false,
+    true
+   ],
+   "keys"
+  ]
+ ]
+}
