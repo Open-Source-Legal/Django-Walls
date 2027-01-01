@@ -24,19 +24,55 @@ nobody may alter or remove the protected objects.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.db import models
+from django.db import models, router, transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from walls.compat import check_constraint, user_model_label
 from walls.ctypes import get_content_type
+
+
+@contextmanager
+def _together(model: type[models.Model]) -> Iterator[str]:
+    """One transaction for a change, its audit event and its signal, if it has
+    any. Yields the alias of the database it is on."""
+    from walls.signals import walls_reported
+
+    using = router.db_for_write(model)
+    if not walls_reported():
+        yield using
+        return
+    with transaction.atomic(using=using, savepoint=False):
+        yield using
+
+
+class _Reported(models.Model):
+    """Saves a row together with what the ``post_save`` receivers in
+    ``walls.signals`` report. (Django deletes together with ``post_delete``.)"""
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        from walls.signals import walls_reported
+
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        # The caller's transaction will do. A block of our own would condemn it
+        # for errors that come before the write, such as a ValidationError from
+        # a ``pre_save`` receiver, which the caller may want to live with.
+        if transaction.get_connection(using).in_atomic_block or not walls_reported():
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic(using=using):
+            super().save(*args, **kwargs)
 
 
 class WallQuerySet(models.QuerySet):
@@ -68,7 +104,7 @@ class WallQuerySet(models.QuerySet):
         ).distinct()
 
 
-class Wall(models.Model):
+class Wall(_Reported):
     class Kind(models.TextChoices):
         EXCLUDE = "exclude", _("Screen - listed parties are kept out")
         INCLUDE = "include", _("Restricted - only listed parties may enter")
@@ -151,6 +187,8 @@ class Wall(models.Model):
     def add_parties(self, *principals: Any, note: str = "") -> list[WallParty]:
         """List users and/or groups on the wall. Already listed ones are kept."""
         from walls import audit
+        from walls.models import AuditEvent
+        from walls.signals import send_walls_changed
         from walls.utils import get_identity
 
         users, groups = _split_principals(principals, get_identity)
@@ -170,13 +208,18 @@ class Wall(models.Model):
             for group in groups
             if group.pk not in known_groups
         ]
-        created = WallParty.objects.bulk_create(new)
-        audit.record_wall_parties(self, created, added=True)
+        if not new:
+            return []
+        with _together(WallParty) as using:
+            created = WallParty.objects.bulk_create(new)
+            audit.record_wall_parties(self, created, added=True)
+            send_walls_changed(self, AuditEvent.Action.PARTY_ADDED, using)
         return created
 
     def remove_parties(self, *principals: Any) -> int:
         from walls import audit
-        from walls.signals import recorded_by_caller
+        from walls.models import AuditEvent
+        from walls.signals import recorded_by_caller, send_walls_changed
         from walls.utils import get_identity
 
         users, groups = _split_principals(principals, get_identity)
@@ -187,9 +230,11 @@ class Wall(models.Model):
         )
         if not doomed:
             return 0
-        with recorded_by_caller():
-            WallParty.objects.filter(pk__in=[party.pk for party in doomed]).delete()
-        audit.record_wall_parties(self, doomed, added=False)
+        with _together(WallParty) as using:
+            with recorded_by_caller(self.pk):
+                WallParty.objects.filter(pk__in=[row.pk for row in doomed]).delete()
+            audit.record_wall_parties(self, doomed, added=False)
+            send_walls_changed(self, AuditEvent.Action.PARTY_REMOVED, using)
         return len(doomed)
 
     # -- protected objects ---------------------------------------------------
@@ -200,6 +245,8 @@ class Wall(models.Model):
         Objects that are already protected are left alone.
         """
         from walls import audit
+        from walls.models import AuditEvent
+        from walls.signals import send_walls_changed
 
         wanted = _target_keys(targets)
         if not wanted:
@@ -209,17 +256,23 @@ class Wall(models.Model):
                 content_type_id__in={ctype_id for ctype_id, _ in wanted}
             ).values_list("content_type_id", "object_pk")
         )
-        created = WallObject.objects.bulk_create(
+        new = [
             WallObject(wall=self, content_type_id=ctype_id, object_pk=object_pk)
             for ctype_id, object_pk in wanted
             if (ctype_id, object_pk) not in known
-        )
-        audit.record_wall_objects(self, created, added=True)
+        ]
+        if not new:
+            return []
+        with _together(WallObject) as using:
+            created = WallObject.objects.bulk_create(new)
+            audit.record_wall_objects(self, created, added=True)
+            send_walls_changed(self, AuditEvent.Action.OBJECT_PROTECTED, using)
         return created
 
     def unprotect(self, *targets: Any) -> int:
         from walls import audit
-        from walls.signals import recorded_by_caller
+        from walls.models import AuditEvent
+        from walls.signals import recorded_by_caller, send_walls_changed
 
         wanted = _target_keys(targets)
         doomed = [
@@ -231,9 +284,11 @@ class Wall(models.Model):
         ]
         if not doomed:
             return 0
-        with recorded_by_caller():
-            WallObject.objects.filter(pk__in=[row.pk for row in doomed]).delete()
-        audit.record_wall_objects(self, doomed, added=False)
+        with _together(WallObject) as using:
+            with recorded_by_caller(self.pk):
+                WallObject.objects.filter(pk__in=[row.pk for row in doomed]).delete()
+            audit.record_wall_objects(self, doomed, added=False)
+            send_walls_changed(self, AuditEvent.Action.OBJECT_RELEASED, using)
         return len(doomed)
 
 
@@ -270,7 +325,7 @@ def _target_keys(targets: Iterable[Any]) -> dict[tuple[int, str], None]:
     return keys
 
 
-class WallParty(models.Model):
+class WallParty(_Reported):
     """A user or a group named on a wall.
 
     On a screen (``EXCLUDE``) the party is kept out; on a restricted wall
@@ -332,7 +387,7 @@ class WallParty(models.Model):
         return self.user if self.user_id is not None else self.group
 
 
-class WallObject(models.Model):
+class WallObject(_Reported):
     """An object that sits behind a wall."""
 
     wall = models.ForeignKey(

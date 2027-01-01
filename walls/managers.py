@@ -13,12 +13,13 @@ Compatible with ``guardian.managers`` and noticeably cheaper:
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any, TypeAlias
 
 from django.contrib.auth.models import Permission
 from django.core.exceptions import FieldDoesNotExist
-from django.db import connections, models
+from django.db import connections, models, router, transaction
 from django.db.models import Model, QuerySet
 from django.db.models.signals import post_save, pre_save
 
@@ -142,11 +143,78 @@ class BaseObjectPermissionManager(models.Manager):
             update_fields=[principal],
         )
 
+    # ---------------------------------------------------------------- report
+    def _write_alias(self) -> str:
+        """The database this manager's writes go to."""
+        queryset = self.get_queryset()  # knows about related managers
+        queryset._for_write = True
+        return queryset.db
+
+    def _sender(self) -> Any:
+        return self.model._meta.concrete_model
+
+    def _is_watched(self) -> bool:
+        """True when the audit trail or a receiver wants to hear of changes."""
+        from walls import audit
+        from walls.signals import grants_changed
+
+        return audit.grants_enabled() or grants_changed.has_listeners(self._sender())
+
+    @contextmanager
+    def _watching(self) -> Iterator[bool]:
+        """Hold a write and its report together. Yields ``_is_watched()``.
+
+        If the audit trail cannot be written, or a receiver raises, the change
+        is undone as well. Costs nothing when nobody is watching, and a
+        statement or two outside of a transaction when somebody is.
+        """
+        if not self._is_watched():
+            yield False
+            return
+        # Without a savepoint an exception condemns the surrounding block, as
+        # it does for the one statement inside. Where rows are saved one at a
+        # time a custom save() may raise, and the caller may carry on.
+        savepoint = not self._can_upsert()
+        with transaction.atomic(using=self._write_alias(), savepoint=savepoint):
+            yield True
+
+    def _report(
+        self,
+        action: str,
+        principals: Iterable[Any],
+        codenames: Iterable[str],
+        ctype: Any,
+        object_pks: Iterable[Any],
+    ) -> None:
+        """Tell the audit trail and the receivers of ``grants_changed``.
+
+        Called once per public call, after its write, inside ``_watching``.
+        """
+        from walls import audit
+        from walls.signals import grants_changed
+
+        if not self._is_watched():
+            return
+        principals, codenames = tuple(principals), tuple(codenames)
+        object_pks = tuple(object_pks)
+        if not (principals and codenames and object_pks):
+            return
+        record = audit.record_grants if action == "grant" else audit.record_revocations
+        record(self.user_or_group_field, principals, codenames, ctype, object_pks)
+        if grants_changed.has_listeners(self._sender()):
+            grants_changed.send(
+                sender=self._sender(),
+                using=self._write_alias(),
+                action=action,
+                content_type=ctype,
+                object_pks=object_pks,
+                codenames=codenames,
+                principals=principals,
+            )
+
     # ----------------------------------------------------------------- assign
     def assign_perm(self, perm: _PermType, user_or_group: Any, obj: Model) -> Any:
         """Grant ``perm`` on ``obj``. Returns the (new or existing) row."""
-        from walls import audit
-
         _require_persisted(obj)
         ctype = get_content_type(obj)
         principal = self.user_or_group_field
@@ -156,31 +224,39 @@ class BaseObjectPermissionManager(models.Manager):
                 **{principal: user_or_group},
                 **self._object_kwargs(ctype, obj),
             )
-            self._upsert([row])
+            with self._watching():
+                self._upsert([row])
+                self._report(
+                    "grant", [user_or_group], [_codename(perm)], ctype, [obj.pk]
+                )
         else:
-            kwargs: dict[str, Any] = {
-                "permission": self._permission(perm, ctype),
-                principal: user_or_group,
-            }
-            if not self.is_generic():
-                kwargs["content_object"] = obj
-            else:
-                kwargs["content_type"] = ctype
-                kwargs["object_pk"] = str(obj.pk)
-                if is_using_default_content_type():
-                    kwargs["defaults"] = {"content_object": obj}
-            row, _ = self.get_or_create(**kwargs)
-        audit.record_grants(
-            principal, [user_or_group], [_codename(perm)], ctype, [obj.pk]
-        )
+            with self._watching():
+                row = self._get_or_create_row(perm, user_or_group, obj, ctype)
+                self._report(
+                    "grant", [user_or_group], [_codename(perm)], ctype, [obj.pk]
+                )
         return row
+
+    def _get_or_create_row(
+        self, perm: _PermType, user_or_group: Any, obj: Model, ctype: Any
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "permission": self._permission(perm, ctype),
+            self.user_or_group_field: user_or_group,
+        }
+        if not self.is_generic():
+            kwargs["content_object"] = obj
+        else:
+            kwargs["content_type"] = ctype
+            kwargs["object_pk"] = str(obj.pk)
+            if is_using_default_content_type():
+                kwargs["defaults"] = {"content_object": obj}
+        return self.get_or_create(**kwargs)[0]
 
     def assign_perms(
         self, perms: Iterable[_PermType], user_or_group: Any, obj: Model
     ) -> list:
         """Grant several permissions on one object in a single statement."""
-        from walls import audit
-
         _require_persisted(obj)
         ctype = get_content_type(obj)
         principal = self.user_or_group_field
@@ -192,18 +268,23 @@ class BaseObjectPermissionManager(models.Manager):
         # row twice (PostgreSQL refuses), however the permission is spelled.
         by_id = {self._permission_id(perm, ctype): perm for perm in perms}
         perms = list(by_id.values())
-        rows = [
-            self.model(permission_id=pk, **{principal: user_or_group}, **target)
-            for pk in by_id
-        ]
+        codenames = [_codename(perm) for perm in perms]
         if self._can_upsert():
-            self._upsert(rows)
+            rows = [
+                self.model(permission_id=pk, **{principal: user_or_group}, **target)
+                for pk in by_id
+            ]
+            with self._watching():
+                self._upsert(rows)
+                self._report("grant", [user_or_group], codenames, ctype, [obj.pk])
         else:
-            rows = [self.assign_perm(perm, user_or_group, obj) for perm in perms]
-            return rows
-        audit.record_grants(
-            principal, [user_or_group], [_codename(p) for p in perms], ctype, [obj.pk]
-        )
+            # All or nothing, as the single statement is.
+            with transaction.atomic(using=self._write_alias()):
+                rows = [
+                    self._get_or_create_row(perm, user_or_group, obj, ctype)
+                    for perm in perms
+                ]
+                self._report("grant", [user_or_group], codenames, ctype, [obj.pk])
         return rows
 
     def bulk_assign_perm(
@@ -218,8 +299,6 @@ class BaseObjectPermissionManager(models.Manager):
         Returns the rows that were created; objects that already carried the
         grant are skipped.
         """
-        from walls import audit
-
         if isinstance(queryset, list) and not queryset:
             return []
         ctype = get_content_type(
@@ -256,14 +335,15 @@ class BaseObjectPermissionManager(models.Manager):
             else:
                 kwargs["content_object"] = obj
             rows.append(self.model(**kwargs))
-        self.bulk_create(rows, ignore_conflicts=ignore_conflicts)
-        audit.record_grants(
-            principal,
-            [user_or_group],
-            [_codename(perm)],
-            ctype,
-            [obj.pk for obj in objects if str(obj.pk) not in already],
-        )
+        with self._watching():
+            self.bulk_create(rows, ignore_conflicts=ignore_conflicts)
+            self._report(
+                "grant",
+                [user_or_group],
+                [_codename(perm)],
+                ctype,
+                [obj.pk for obj in objects if str(obj.pk) not in already],
+            )
         return rows
 
     def assign_perm_to_many(
@@ -274,8 +354,6 @@ class BaseObjectPermissionManager(models.Manager):
         ignore_conflicts: bool = False,
     ) -> list:
         """Grant ``perm`` on one object to many users or many groups."""
-        from walls import audit
-
         _require_persisted(obj)
         ctype = get_content_type(obj)
         permission_id = self._permission_id(perm, ctype)
@@ -288,8 +366,9 @@ class BaseObjectPermissionManager(models.Manager):
             kwargs["content_object"] = obj
         principals = list(users_or_groups)
         rows = [self.model(**kwargs, **{principal: item}) for item in principals]
-        created = self.bulk_create(rows, ignore_conflicts=ignore_conflicts)
-        audit.record_grants(principal, principals, [_codename(perm)], ctype, [obj.pk])
+        with self._watching():
+            created = self.bulk_create(rows, ignore_conflicts=ignore_conflicts)
+            self._report("grant", principals, [_codename(perm)], ctype, [obj.pk])
         return created
 
     def assign(self, perm: _PermType, user_or_group: Any, obj: Model) -> Any:
@@ -315,25 +394,23 @@ class BaseObjectPermissionManager(models.Manager):
         self, perms: Iterable[_PermType], user_or_group: Any, obj: Model
     ) -> tuple[int, dict]:
         """Revoke several permissions on one object in a single statement."""
-        from walls import audit
-
         _require_persisted(obj)
         ctype = get_content_type(obj)
         principal = self.user_or_group_field
-        codenames = [_codename(perm) for perm in perms]
+        perms = list(perms)
         ids = self._known_permission_ids(perms, ctype)
         if not ids:
             return 0, {}
-        result = self._delete(
-            self.filter(
-                **{principal: user_or_group, "permission_id__in": ids},
-                **self._object_filter(obj),
+        with self._watching():
+            result = self._delete(
+                self.filter(
+                    **{principal: user_or_group, "permission_id__in": ids},
+                    **self._object_filter(obj),
+                )
             )
-        )
-        if result[0]:
-            audit.record_revocations(
-                principal, [user_or_group], codenames, ctype, [obj.pk]
-            )
+            if result[0]:
+                codenames = [_codename(perm) for perm in perms]
+                self._report("revoke", [user_or_group], codenames, ctype, [obj.pk])
         return result
 
     def set_perms(
@@ -343,8 +420,6 @@ class BaseObjectPermissionManager(models.Manager):
 
         Grants that are not listed are revoked. Two statements at most.
         """
-        from walls import audit
-
         _require_persisted(obj)
         ctype = get_content_type(obj)
         principal = self.user_or_group_field
@@ -355,20 +430,26 @@ class BaseObjectPermissionManager(models.Manager):
         ).exclude(permission_id__in=keep)
         if self.is_generic():
             stale = stale.filter(content_type=ctype)
-        if audit.grants_enabled():
-            revoked = list(stale.values_list("permission__codename", flat=True))
-            audit.record_revocations(
-                principal, [user_or_group], revoked, ctype, [obj.pk]
-            )
-        self._delete(stale)
-        self.assign_perms(perms, user_or_group, obj)
+        with self._watching() as watched:
+            if watched:
+                # What is reported is what goes: read where the rows are
+                # deleted, and delete the rows that were read.
+                rows = list(
+                    stale.using(self._write_alias()).values_list(
+                        "pk", "permission__codename"
+                    )
+                )
+                self._delete(self.filter(pk__in=[pk for pk, _ in rows]))
+                revoked = [codename for _, codename in rows]
+                self._report("revoke", [user_or_group], revoked, ctype, [obj.pk])
+            else:
+                self._delete(stale)
+            self.assign_perms(perms, user_or_group, obj)
 
     def bulk_remove_perm(
         self, perm: _PermType, user_or_group: Any, queryset: QuerySet | list
     ) -> tuple[int, dict]:
         """Revoke ``perm`` on every object in ``queryset``."""
-        from walls import audit
-
         if isinstance(queryset, list):
             if not queryset:
                 return 0, {}
@@ -382,47 +463,57 @@ class BaseObjectPermissionManager(models.Manager):
             return 0, {}
         principal = self.user_or_group_field
         filters: dict[str, Any] = {principal: user_or_group, "permission_id__in": ids}
-        if self.is_generic():
-            pks = list(pks)
-            filters["object_pk__in"] = [str(pk) for pk in pks]
-        elif isinstance(queryset, list):
-            filters["content_object_id__in"] = pks
-        else:
-            filters["content_object__in"] = queryset
-            if audit.grants_enabled():
+        with self._watching() as watched:
+            if self.is_generic():
                 pks = list(pks)
-        if audit.grants_enabled():
-            audit.record_revocations(
-                principal, [user_or_group], [_codename(perm)], ctype, list(pks)
-            )
-        return self._delete(self.filter(**filters))
+            elif watched and isinstance(queryset, QuerySet):
+                # Read where the rows are deleted, so that what is reported is
+                # what goes. Also before they go: the queryset may depend on
+                # these very grants.
+                pks = list(pks.using(self._write_alias()))
+            if self.is_generic() or watched or isinstance(queryset, list):
+                filters.update(self._objects_filter(pks))
+            else:
+                filters["content_object__in"] = queryset
+            result = self._delete(self.filter(**filters))
+            if watched:
+                self._report("revoke", [user_or_group], [_codename(perm)], ctype, pks)
+        return result
 
     def remove_perm_from_many(
         self, perm: _PermType, users_or_groups: Any, obj: Model
     ) -> tuple[int, dict]:
         """Revoke ``perm`` on one object from many users or many groups."""
-        from walls import audit
-
         _require_persisted(obj)
         ctype = get_content_type(obj)
         ids = self._known_permission_ids([perm], ctype)
         if not ids:
             return 0, {}
         principal = self.user_or_group_field
-        if isinstance(users_or_groups, QuerySet):
-            holders: Any = users_or_groups.values_list("pk", flat=True)
-        else:
-            holders = [item.pk for item in users_or_groups]
-        if audit.grants_enabled():
-            audit.record_revocations(
-                principal, list(users_or_groups), [_codename(perm)], ctype, [obj.pk]
+        with self._watching() as watched:
+            principals: list[Any] = []
+            if isinstance(users_or_groups, QuerySet) and not watched:
+                holders: Any = users_or_groups.values_list("pk", flat=True)
+            else:
+                if isinstance(users_or_groups, QuerySet):
+                    # Afresh, and where the rows are deleted: see set_perms.
+                    alias = self._write_alias()
+                    users_or_groups = users_or_groups.using(alias)
+                    if users_or_groups._fields is not None:  # .values("pk")
+                        keys = list(users_or_groups.values_list("pk", flat=True))
+                        users_or_groups = users_or_groups.model._base_manager
+                        users_or_groups = users_or_groups.using(alias)
+                        users_or_groups = users_or_groups.filter(pk__in=keys)
+                principals = list(users_or_groups)
+                holders = [item.pk for item in principals]
+            result = self._delete(
+                self.filter(
+                    **{f"{principal}_id__in": holders, "permission_id__in": ids},
+                    **self._object_filter(obj),
+                )
             )
-        return self._delete(
-            self.filter(
-                **{f"{principal}_id__in": holders, "permission_id__in": ids},
-                **self._object_filter(obj),
-            )
-        )
+            self._report("revoke", principals, [_codename(perm)], ctype, [obj.pk])
+        return result
 
     def _known_permission_ids(
         self, perms: Iterable[_PermType], ctype: Any

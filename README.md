@@ -22,6 +22,7 @@ Requires Django 5.0 or newer and Python 3.10 or newer. Tested on Django 5.0,
 - [Granting and checking permissions](#granting-and-checking-permissions)
 - [Ethical walls](#ethical-walls)
 - [Audit trail](#audit-trail)
+- [Signals](#signals)
 - [Performance](#performance)
 - [Settings](#settings)
 - [Differences from django-guardian](#differences-from-django-guardian)
@@ -344,6 +345,65 @@ with audit.actor(request.user):
 Changes made with `bulk_create` or `QuerySet.update` on the wall models send
 no signals and are not recorded; use `Wall.add_parties`, `Wall.remove_parties`,
 `Wall.protect` and `Wall.unprotect`.
+
+## Signals
+
+An application that remembers the answers of permission checks has to know when
+to look again. Model signals do not tell it: most grants are written in bulk,
+which sends none. Walls sends two signals of its own.
+
+```python
+from django.db import transaction
+from django.dispatch import receiver
+from walls.signals import grants_changed, walls_changed
+
+@receiver(grants_changed)
+def forget_grants(sender, using, content_type, object_pks, principals, **kwargs):
+    ...
+
+@receiver(walls_changed)
+def forget_walls(sender, using, **kwargs):
+    transaction.on_commit(my_shared_cache.clear, using=using)
+```
+
+| Argument | `grants_changed` | `walls_changed` |
+| --- | --- | --- |
+| `sender` | the model that stores the grants | `Wall` |
+| `using` | alias of the database written to | alias of the database written to |
+| `action` | `"grant"` or `"revoke"` | an `AuditEvent.Action`, such as `"party_added"` |
+| `content_type`, `object_pks` | what the grants are on | |
+| `codenames`, `principals` | what was granted, and to which users or groups | |
+| `wall` | | the wall; a deleted one keeps its `pk` only while receivers run |
+
+- **Once per call, not per row**, for the functions and methods of Walls.
+  `set_perms` can send two: what it revoked and what it granted.
+  `barriers.screen` and its siblings send one for each step (wall, permissions,
+  parties, objects). Walls, parties and protected objects changed through the
+  ORM or the admin send one for each row, and a row moved to another wall one
+  for each of the two.
+- **They can say too much, not too little.** A call may announce a grant that
+  was already there, or a revocation of something nobody held.
+- **After the write, in its transaction.** A receiver that raises makes the
+  call raise and undoes the change, together with the surrounding `atomic`
+  block if there is one. A cache that other processes share has to be cleared
+  after the commit, as above: cleared any earlier, another process can store
+  the old answer again.
+- **With or without the audit trail.** When nobody listens and nothing is
+  audited, no query is added. When somebody does, a grant is still one
+  statement; revoking from a queryset of objects or people, and `set_perms`,
+  first read what they are about to take away.
+
+Not announced:
+
+- grants written or deleted past the methods of Walls: `objects.create()`,
+  `bulk_create()`, `update()`, `filter(...).delete()`, and `bulk_create()` or
+  `update()` on the wall models, which includes `wall.parties.add(party)`;
+- grants that go with a deleted object, account or `Permission`, and what
+  `clean_orphan_obj_perms` removes (Django's `post_delete` covers all of them);
+- a wall losing one of its blocked permissions because the `Permission` itself
+  is deleted (`post_delete` on `Permission`);
+- model-level permissions and group membership (Django's `m2m_changed`);
+- walls that start or expire by the clock.
 
 ## Performance
 

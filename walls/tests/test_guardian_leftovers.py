@@ -311,7 +311,9 @@ class LeftoverTablesTests(TransactionTestCase):
         # Without --database there is nothing it may look at.
         self.assertEqual(checks.check_guardian_tables(None), [])
         restore()
-        self.assertNotIn("walls.W003", [i.id for i in django_checks.run_checks()])
+        self.assertNotIn(
+            "walls.W003", [i.id for i in django_checks.run_checks(app_configs=[])]
+        )
 
     def test_check_warns_about_tables_that_block_deletes(self):
         # As if guardian's tables had come later than walls.0003.
