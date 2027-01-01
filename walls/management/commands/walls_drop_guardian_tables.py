@@ -8,7 +8,8 @@ class Command(BaseCommand):
     help = (
         "Drops the tables django-guardian left behind after their rows were "
         "imported by the Walls migrations, along with guardian's migration "
-        "history, content types and permissions."
+        "history, content types and permissions. Rolling back to "
+        "django-guardian takes an extra step afterwards: see the README."
     )
 
     def add_arguments(self, parser):
@@ -40,6 +41,11 @@ class Command(BaseCommand):
                 self.stdout.write("No django-guardian tables found.")
             if not options["yes"]:
                 self.stdout.write("Nothing was changed. Re-run with --yes to drop.")
+                if present:
+                    self.stdout.write(
+                        "Without these tables, rolling back to django-guardian "
+                        'takes an extra step: see "Rolling back" in the README.'
+                    )
                 return
             for table in present:
                 cursor.execute(f"DROP TABLE {connection.ops.quote_name(table)}")

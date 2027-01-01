@@ -14,14 +14,19 @@ do not exist, it does nothing.
 
 from django.db import migrations
 
-from walls.guardian_tables import set_cascade
+from walls.guardian_tables import require_undisputed, set_cascade
 
 
 def cascade(apps, schema_editor):
+    """Let rows of guardian's tables go with what they refer to."""
     set_cascade(schema_editor, True)
 
 
 def restore(apps, schema_editor):
+    """Make the foreign keys of guardian's tables its own again."""
+    # The next step back, walls.0002, asks this too. By then this one would
+    # have been taken, and deletes would be blocked again.
+    require_undisputed(apps, schema_editor)
     set_cascade(schema_editor, False)
 
 

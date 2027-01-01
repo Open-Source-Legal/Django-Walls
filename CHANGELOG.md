@@ -12,6 +12,14 @@ Fixed:
   PostgreSQL and SQLite; reversing it makes them guardian's own again. On other
   databases the new system check `walls.W003` points out the tables (it runs
   with `migrate` and `check --database <alias>`).
+- Rolling back to django-guardian brought back generic grants revoked under
+  Walls and lost the ones made under it
+  ([#7](https://github.com/Open-Source-Legal/Django-Walls/issues/7)).
+  Reversing `walls.0002`, which `migrate walls zero` does, now carries the
+  current generic grants back into guardian's tables. It stops before anything
+  is changed if `guardian` is installed and the two hold different grants.
+  The README has a "Rolling back" section; read it first, as `migrate walls
+  zero` also undoes migrations of yours that depend on `walls`.
 
 ## 0.2.0 (2026-12-22)
 

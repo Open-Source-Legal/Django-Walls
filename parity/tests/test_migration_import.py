@@ -4,12 +4,14 @@ The promise to a project that switches is that after ``migrate`` everybody
 can do what they could do before. Here django-guardian's stock tables are
 filled from fuzzed histories, the migration's import runs, and Walls - reading
 what was imported - must give the answers guardian gives from the originals.
+Reversing the migration is the promise to a project that goes back.
 """
 
 from __future__ import annotations
 
 import importlib
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from django.apps import apps
@@ -82,6 +84,46 @@ def test_imported_grants_answer_as_the_originals(number):
     assert compare_all(world, lean_battery(SPEC)) == []
     # The source is left alone, so the switch can be undone.
     assert StockUser.objects.count() + StockGroup.objects.count() == len(before)
+
+
+def generic_rows(user_model, group_model) -> list[tuple]:
+    return sorted(
+        (kind, str(holder), *rest)
+        for kind, model in (("user", user_model), ("group", group_model))
+        for holder, *rest in model.objects.values_list(
+            f"{kind}_id", "permission_id", "content_type_id", "object_pk"
+        )
+    )
+
+
+@pytest.mark.parametrize("number", range(scaled(12)))
+def test_reversing_returns_what_walls_holds_by_then(number):
+    """Rolling back: guardian is given the grants as Walls left them."""
+    chooser = RandomChooser(f"{SEED}:return:{number}")
+    world = World.build(SPEC)
+    guardian_only_history(world, chooser)
+    copy_to_stock_tables()
+    run_import()
+    imported = generic_rows(StockUser, StockGroup)
+    assert imported == generic_rows(UserObjectPermission, GroupObjectPermission)
+    generator = OpGenerator(SPEC, chooser)
+    while generic_rows(UserObjectPermission, GroupObjectPermission) == imported:
+        for _ in range(chooser.integer(5, 30)):
+            op = generator.op()
+            if op[0] in ("assign", "remove", "mgr", "form"):
+                try:
+                    ops_module._apply_on(WALLS, world, op)
+                except ops_module.Skip:
+                    pass
+
+    # django-guardian is installed in this project, but not in one that rolls back.
+    with mock.patch.object(apps, "is_installed", return_value=False):
+        migration.return_guardian_permissions(
+            apps, SimpleNamespace(connection=connection)
+        )
+
+    current = generic_rows(UserObjectPermission, GroupObjectPermission)
+    assert generic_rows(StockUser, StockGroup) == current
 
 
 def test_import_is_repeatable_and_keeps_what_walls_already_has():

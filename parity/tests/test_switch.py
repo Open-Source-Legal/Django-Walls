@@ -165,3 +165,83 @@ report([gone, left, User.objects.filter(pk=user("bob").pk).exists()])
         )
         == [[False] * 4, [0, 0], True]
     )
+
+
+#: Under Walls: one grant revoked, one made, one left alone; and a wall, which
+#: guardian ignores.
+CHANGES = """
+from walls import barriers
+remove_perm("auth.change_group", user("alice"), group("target"))
+assign_perm("auth.change_group", user("bob"), group("target"))
+barriers.screen("Conflict", parties=[user("bob")], objects=[group("target")])
+assert not user("bob").has_perm("auth.change_group", group("target"))
+"""
+
+#: Who holds what, then whether everybody can be deleted and what is left over.
+OUTCOME = """
+target = group("target")
+answers = [
+    user("alice").has_perm("auth.change_group", target),
+    user("bob").has_perm("auth.change_group", target),
+    user("bob").has_perm("auth.view_group", target),
+    sorted(shortcuts.get_perms(group("staff"), target)),
+]
+# Rows made after the rollback get keys that are free.
+assign_perm("auth.delete_group", user("alice"), target)
+assign_perm("auth.delete_group", group("staff"), target)
+assert not any([refused(user("alice")), refused(user("bob")), refused(group("staff"))])
+with connection.cursor() as cursor:
+    names = connection.introspection.table_names(cursor)
+assert not [name for name in names if name.startswith("walls_")]
+report(answers)
+"""
+
+
+def switched(project):
+    project.manage("guardian", "migrate", "-v0")
+    project.run("guardian", GRANTS)
+    project.manage("walls", "migrate", "-v0")
+    project.run("walls", CHANGES)
+
+
+def roll_back(project):
+    """The README's "Rolling back", to the letter."""
+    plan = project.manage("walls", "migrate", "walls", "zero", "--plan")
+    steps = [line for line in plan.splitlines() if line and not line.startswith(" ")]
+    assert steps[0] == "Planned operations:"
+    assert len(steps) == 4 and all(line.startswith("walls.") for line in steps[1:])
+    assert "Make django-guardian's tables hold" in plan
+    project.manage("walls", "migrate", "-v0", "walls", "zero")
+    project.manage("guardian", "migrate", "-v0")
+
+
+def test_rolling_back(project):
+    switched(project)
+    roll_back(project)
+    assert project.run("guardian", OUTCOME) == [False, True, True, ["change_group"]]
+
+
+def test_rolling_back_after_the_guardian_tables_were_dropped(project):
+    switched(project)
+    assert "extra step" in project.manage("walls", "walls_drop_guardian_tables")
+    project.manage("walls", "walls_drop_guardian_tables", "--yes")
+    project.manage("guardian", "migrate", "-v0", "guardian")
+    roll_back(project)
+    assert project.run("guardian", OUTCOME) == [False, True, True, ["change_group"]]
+
+
+def test_finishing_a_rollback_that_only_changed_the_settings(project):
+    """Guardian has been in use since; its grants are the ones to keep."""
+    switched(project)
+    project.run(
+        "guardian",
+        """
+remove_perm("auth.view_group", user("bob"), group("target"))
+assert user("alice").has_perm("auth.change_group", group("target"))  # stale
+remove_perm("auth.change_group", user("alice"), group("target"))
+""",
+    )
+    project.manage("walls", "migrate", "-v0", "walls", "0001", "--fake")
+    project.manage("walls", "migrate", "-v0", "walls", "zero")
+    project.manage("guardian", "migrate", "-v0")
+    assert project.run("guardian", OUTCOME) == [False, False, False, ["change_group"]]

@@ -13,16 +13,20 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks as django_checks
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError, connection
 from django.db.migrations.recorder import MigrationRecorder
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from walls import checks, guardian_tables
+from walls.models import GroupObjectPermission, UserObjectPermission
 from walls.testapp.models import Note
 from walls.tests.base import make_group, make_user, package_defaults
 from walls.tests.guardian_schema import guardian_models
 
+import_guardian_permissions = importlib.import_module(
+    "walls.migrations.0002_import_guardian_permissions"
+)
 cascade_guardian_tables = importlib.import_module(
     "walls.migrations.0003_cascade_guardian_tables"
 )
@@ -36,6 +40,14 @@ def run(step):
     """
     with connection.schema_editor() as editor:
         step(apps, editor)
+
+
+def import_grants():
+    run(import_guardian_permissions.import_guardian_permissions)
+
+
+def return_grants():
+    run(import_guardian_permissions.return_guardian_permissions)
 
 
 def cascade():
@@ -93,6 +105,7 @@ class LeftoverTablesTests(TransactionTestCase):
         self.row(self.other, self.permissions[1], ctype)
         self.row(self.other, self.permissions[1], self.ctype, "2")
         self.row(self.group, self.permissions[1], ctype)
+        import_grants()
 
     def drop_tables(self):
         with connection.cursor() as cursor:
@@ -339,12 +352,192 @@ class LeftoverTablesTests(TransactionTestCase):
         recorder.record_applied("walls", "9999_test")
         self.assertTrue(checks._has_run(connection, "9999_test"))
 
+    # ------------------------------------------------------------ rolling back
+    def grants(self, *models):
+        return sorted(
+            str(row)
+            for model in models
+            for row in model.objects.values_list(
+                (
+                    "user_id"
+                    if model in (self.user_rows, UserObjectPermission)
+                    else "group_id"
+                ),
+                "permission_id",
+                "content_type_id",
+                "object_pk",
+            )
+        )
+
+    def switch_then_change_grants(self):
+        """After the import: revoke one grant and make two."""
+        cascade()
+        self.assertEqual(
+            self.grants(UserObjectPermission, GroupObjectPermission),
+            self.grants(self.user_rows, self.group_rows),
+        )
+        self.untouched = self.user_rows.objects.get(
+            user_id=self.other.pk, object_pk="1"
+        ).pk
+        seal, _ = self.permissions
+        UserObjectPermission.objects.filter(user=self.user).delete()
+        made = {"permission": seal, "content_type": self.ctype, "object_pk": "9"}
+        UserObjectPermission.objects.bulk_create(
+            [UserObjectPermission(user=self.other, **made)]
+        )
+        GroupObjectPermission.objects.bulk_create(
+            [GroupObjectPermission(group=self.group, **made)]
+        )
+
+    def test_reversing_the_import_carries_current_grants_back(self):
+        self.switch_then_change_grants()
+        current = self.grants(UserObjectPermission, GroupObjectPermission)
+        self.assertNotEqual(self.grants(self.user_rows, self.group_rows), current)
+
+        with self.assertLogs("walls", "WARNING") as logs:
+            return_grants()
+
+        self.assertIn("guardian_userobjectpermission", logs.output[0])
+        self.assertIn("1 removed, 1 added", logs.output[0])
+        self.assertIn("0 removed, 1 added", logs.output[1])
+        self.assertEqual(self.grants(self.user_rows, self.group_rows), current)
+        self.assertFalse(self.user_rows.objects.filter(user_id=self.user.pk).exists())
+        # Grants nobody changed keep their row.
+        self.assertTrue(self.user_rows.objects.filter(pk=self.untouched).exists())
+        # Going forward again finds nothing left to import.
+        import_grants()
+        self.assertEqual(
+            self.grants(UserObjectPermission, GroupObjectPermission), current
+        )
+
+    def test_importing_goes_by_what_the_tables_hold_to_be_one_grant(self):
+        """The content type is no part of their unique constraint."""
+        rows = UserObjectPermission.objects.filter(user=self.other, object_pk="2")
+        rows.update(content_type=ContentType.objects.get_for_model(Note))
+        before = self.grants(UserObjectPermission)
+        import_grants()
+        self.assertEqual(self.grants(UserObjectPermission), before)
+
+    def assert_stops(self, step, message):
+        tables = (
+            self.user_rows,
+            self.group_rows,
+            UserObjectPermission,
+            GroupObjectPermission,
+        )
+        before = [self.grants(model) for model in tables], definition()
+        with mock.patch.object(apps, "is_installed", return_value=True):
+            with self.assertRaisesMessage(CommandError, message):
+                step()
+        self.assertEqual(
+            ([self.grants(model) for model in tables], definition()), before
+        )
+
+    def test_any_disagreement_stops_a_rollback_while_guardian_is_installed(self):
+        """Before the first step is taken: that one would block deletes again."""
+        cascade()
+        seal, unseal = self.permissions
+        walls_row = UserObjectPermission.objects.get(user=self.other, object_pk="2")
+        new = {"permission_id": seal.pk, "object_pk": "9"}
+        disagreements = {
+            "only guardian, a user": lambda: self.row(self.user, seal, self.ctype, "9"),
+            "only guardian, a group": lambda: self.row(
+                self.group, seal, self.ctype, "9"
+            ),
+            "only Walls, a user": lambda: UserObjectPermission.objects.bulk_create(
+                [UserObjectPermission(user=self.user, content_type=self.ctype, **new)]
+            )[0],
+            "only Walls, a group": lambda: GroupObjectPermission.objects.bulk_create(
+                [
+                    GroupObjectPermission(
+                        group=self.group, content_type=self.ctype, **new
+                    )
+                ]
+            )[0],
+        }
+        for name, disagree in disagreements.items():
+            with self.subTest(name):
+                row = disagree()
+                for step in (restore, return_grants):
+                    self.assert_stops(step, "hold different grants")
+                row.delete()
+        with self.subTest("another content type"):
+            note = ContentType.objects.get_for_model(Note)
+            rows = UserObjectPermission.objects.filter(pk=walls_row.pk)
+            rows.update(content_type=note)
+            self.assert_stops(restore, "hold different grants")
+            # Where it does not stop, the row is replaced, not doubled.
+            restore()
+            return_grants()
+            self.assertEqual(
+                self.grants(self.user_rows), self.grants(UserObjectPermission)
+            )
+
+    def test_reversing_goes_on_when_guardian_is_installed_and_agrees(self):
+        before = self.grants(self.user_rows, self.group_rows)
+        with mock.patch.object(apps, "is_installed", return_value=True):
+            with self.assertNoLogs("walls", "WARNING"):
+                restore()
+                return_grants()
+        self.assertEqual(self.grants(self.user_rows, self.group_rows), before)
+
+    def test_grants_without_a_table_to_go_back_to_are_not_lost_in_silence(self):
+        with connection.schema_editor() as editor:
+            editor.delete_model(self.user_rows)
+            editor.delete_model(self.group_rows)
+        grants = self.grants(UserObjectPermission, GroupObjectPermission)
+        for model in (UserObjectPermission, GroupObjectPermission):
+            with self.assertLogs("walls", "WARNING") as logs:
+                return_grants()
+            self.assertIn(model._meta.db_table, logs.output[0])
+            self.assertEqual(
+                self.grants(UserObjectPermission, GroupObjectPermission), grants
+            )
+            # The same for a database where only the other kind is left.
+            with mock.patch.object(apps, "is_installed", return_value=True):
+                with self.assertRaisesMessage(CommandError, model._meta.db_table):
+                    restore()
+            model.objects.all().delete()
+            grants = self.grants(UserObjectPermission, GroupObjectPermission)
+        with self.assertNoLogs("walls", "WARNING"):
+            return_grants()
+
+    def test_reversing_stops_when_guardian_has_no_table_yet(self):
+        GroupObjectPermission.objects.all().delete()
+        with connection.schema_editor() as editor:
+            editor.delete_model(self.user_rows)
+            editor.delete_model(self.group_rows)
+        with mock.patch.object(apps, "is_installed", return_value=True):
+            with self.assertRaisesMessage(CommandError, "Run 'migrate guardian' first"):
+                restore()
+            with override_settings(DATABASE_ROUTERS=[NoGrantsHere()]):
+                restore()  # no business of this database
+            UserObjectPermission.objects.all().delete()
+            restore()  # nothing to lose
+            return_grants()
+
+    def test_a_database_without_these_models_is_left_alone(self):
+        self.switch_then_change_grants()
+        before = self.grants(self.user_rows, self.group_rows)
+        with override_settings(DATABASE_ROUTERS=[NoGrantsHere()]):
+            return_grants()
+            with mock.patch.object(apps, "is_installed", return_value=True):
+                restore()
+        self.assertEqual(self.grants(self.user_rows, self.group_rows), before)
+
+
+class NoGrantsHere:
+    def allow_migrate(self, db, app_label, model_name=None, **hints):
+        return None if model_name is None else "objectpermission" not in model_name
+
 
 @skipIf(apps.is_installed("guardian"), "guardian keeps its own tables here")
 @package_defaults
 class WithoutLeftoverTablesTests(TransactionTestCase):
     def test_migration_and_check_have_nothing_to_do(self):
         with self.assertNoLogs("walls.guardian_tables", "WARNING"):
+            import_grants()
             cascade()
             restore()
+            return_grants()
         self.assertEqual(checks.check_guardian_tables(None, databases=["default"]), [])

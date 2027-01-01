@@ -98,6 +98,65 @@ walls.guardian_alias.install()
 See [Differences from django-guardian](#differences-from-django-guardian) for
 the short list of things that are not the same.
 
+### Rolling back
+
+Going back is more than reversing the settings change. The `walls_*` tables
+would stay and block deletes, and guardian would read its generic grants as
+they were before the switch, including any you have revoked since.
+
+First see whether one of these applies to you:
+
+- **You have dropped the guardian tables** with `walls_drop_guardian_tables`.
+  Without them there is nothing to copy the generic grants back into, and they
+  are lost. Make empty ones first: switch settings and imports to guardian (step
+  4; if migrations of yours depend on `walls`, see step 2 before that), run
+  `python manage.py migrate guardian`, and switch back to Walls.
+- **You have already gone back by changing the settings**, and guardian has been
+  in use since. Its tables are the current ones then. Switch settings and
+  imports to Walls once more, and run
+  `python manage.py migrate walls 0001 --fake` between steps 2 and 3. That keeps
+  guardian's grants and discards those of Walls.
+
+Then:
+
+1. Stop the application and back up the database.
+2. With Walls still installed, and `guardian` not in `INSTALLED_APPS`, run
+
+   ```bash
+   python manage.py migrate walls zero --plan
+   ```
+
+   **It must list migrations of `walls` only.** If it lists any of yours, they
+   would be undone too, and the tables they created dropped with their data.
+   That happens when one of them, or one it builds on, has `walls` in its
+   `dependencies`. Take that line out first. (If a model of yours has a foreign
+   key to a model of Walls, remove the field with a migration of its own before
+   you do. Your older migrations still name that model: edit or squash them, or
+   they cannot build a new database, such as the one for your tests, without
+   Walls.)
+3. Run it for real:
+
+   ```bash
+   python manage.py migrate walls zero
+   ```
+
+   This makes the guardian tables hold the generic grants as they are in Walls
+   now, says how many it removed and added, and drops Walls' own tables. **All
+   ethical walls and the audit trail are deleted**, and guardian enforces no
+   walls: whoever a wall kept out gets in again where they hold a grant. Repeat
+   with `--database <alias>` for every database that has the tables. Do not
+   start the application on Walls again in between.
+4. Install django-guardian and undo steps 1 and 2 of the migration. Rename each
+   `WALLS_<NAME>` setting that guardian knows to `GUARDIAN_<NAME>`; without
+   `GUARDIAN_USER_OBJ_PERMS_MODEL`, for one, guardian would read other tables.
+   Take out what only Walls has: the other `WALLS_*` settings,
+   `walls.guardian_alias`, the audit middleware, `walls.barriers`,
+   `assign_perms` and its siblings.
+5. Run `python manage.py migrate`, and check the grants that matter most before
+   you let people in.
+
+Direct tables need nothing: both libraries use them as they are.
+
 ## Granting and checking permissions
 
 The API is guardian's:
