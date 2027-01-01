@@ -42,6 +42,7 @@ python -m pytest parity -n auto --ds=parity.settings_members
 | `test_stray_rows` | Planted data | Grants of another model's permission, which guardian's bulk calls can store and a migrated database can contain, change no answer. |
 | `test_admin` | Same requests to two admin sites | The object-permission screens: who gets in, where a submission leads, what it stores, what a narrowed change list shows. |
 | `test_migration_import` | Fuzzed guardian histories | After `walls.0002` has copied guardian's tables, Walls answers as guardian does from the originals. |
+| `test_switch` | A real switch, a process per step | A project with guardian alone, then Walls alone: what becomes of the tables whose models are gone. |
 | `test_walls_inert` | Seeded random sequences | A database full of walls that are in nobody's way (inactive, expired, about other people) changes no answer. |
 | `test_divergences` | One test per entry | Each documented difference, shown from both sides. |
 | `test_corpus` | Replay | Every disagreement found so far, kept as a regression test. |

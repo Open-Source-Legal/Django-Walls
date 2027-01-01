@@ -2,9 +2,9 @@
 
 Runs once, when a project that used django-guardian first migrates Walls.
 Rows are *copied* from ``guardian_userobjectpermission`` and
-``guardian_groupobjectpermission``; the guardian tables are left untouched so
-the switch can be undone. Remove them afterwards with
-``manage.py walls_drop_guardian_tables``.
+``guardian_groupobjectpermission``; the guardian tables are left in place so
+the switch can be undone (``walls.0003`` keeps them from blocking deletes).
+Remove them afterwards with ``manage.py walls_drop_guardian_tables``.
 
 Direct permission tables (``class XUserObjectPermission(UserObjectPermissionBase)``)
 belong to the app that declares them and need no migration at all.

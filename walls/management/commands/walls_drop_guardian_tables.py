@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DEFAULT_DB_ALIAS, connections
 
-GUARDIAN_TABLES = ("guardian_userobjectpermission", "guardian_groupobjectpermission")
+from walls import guardian_tables
 
 
 class Command(BaseCommand):
@@ -29,12 +29,8 @@ class Command(BaseCommand):
                 "'guardian' is still in INSTALLED_APPS. Remove it first."
             )
         connection = connections[options["database"]]
+        present = guardian_tables.present(connection)
         with connection.cursor() as cursor:
-            present = [
-                table
-                for table in GUARDIAN_TABLES
-                if table in connection.introspection.table_names(cursor)
-            ]
             for table in present:
                 cursor.execute(
                     f"SELECT COUNT(*) FROM {connection.ops.quote_name(table)}"

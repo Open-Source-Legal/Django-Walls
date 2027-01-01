@@ -68,6 +68,16 @@ What happens to your data:
 | **Direct tables** - your own `class XUserObjectPermission(UserObjectPermissionBase)` models | Nothing. The base classes have the same fields and constraints, so `makemigrations` reports no changes and the tables are used as they are. |
 | **Generic tables** - `guardian_userobjectpermission`, `guardian_groupobjectpermission` | `walls.0002` copies the rows into the Walls tables. The guardian tables are left in place so you can roll back. Remove them later with `python manage.py walls_drop_guardian_tables --yes`. |
 
+The leftover guardian tables still refer to your users, groups, permissions
+and content types, and no installed model cleans them up. On PostgreSQL and
+SQLite `walls.0003` therefore gives their foreign keys `ON DELETE CASCADE`.
+
+> **On MySQL, MariaDB and Oracle** the keys are left as they are. Until you run
+> `walls_drop_guardian_tables --yes`, deleting a user, group, permission or
+> content type that had a generic guardian grant fails with an
+> `IntegrityError`. `python manage.py check --database default` reports this as
+> `walls.W003`.
+
 Things that keep working without changes:
 
 - `GUARDIAN_*` settings are read as a fallback for the matching `WALLS_*`

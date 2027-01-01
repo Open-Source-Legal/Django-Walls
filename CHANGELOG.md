@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- After a move from django-guardian, deleting a user, group, permission or
+  content type that had a generic guardian grant failed with an
+  `IntegrityError`: the leftover guardian tables still referred to it
+  ([#6](https://github.com/Open-Source-Legal/Django-Walls/issues/6)). The new
+  migration `walls.0003` gives their foreign keys `ON DELETE CASCADE` on
+  PostgreSQL and SQLite; reversing it restores guardian's own. On other
+  databases the new system check `walls.W003` points out the tables (it runs
+  with `migrate` and `check --database <alias>`).
+
 ## 0.2.0 (2026-12-22)
 
 A guardian-parity suite (`parity/`) now runs django-guardian and Walls side
