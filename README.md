@@ -284,8 +284,11 @@ the form or `wall.permissions.set([])` leaves such a wall as it is. Use
 `clear()`, or the admin action "Block every permission with selected walls that
 block nothing".
 
-`Wall.is_limited` is kept by Walls. Saving a wall does not write it, and rows
-written straight to `Wall.permissions.through` do not set it.
+`Wall.is_limited` is kept by Walls, and saving a wall does not write it. Change
+the list through `wall.permissions` only. Writing to `Wall.permissions.through`
+bypasses the flag: rows added there may leave a wall that widens when they go,
+and deleting them there leaves a wall that blocks nothing. Walls that a data
+migration makes with `apps.get_model()` are marked when `migrate` finishes.
 
 **Walls that widened before this was fixed** (up to 0.2.0) look exactly like
 walls that were meant to block everything, so the migration `walls.0004` leaves
@@ -296,18 +299,22 @@ Wall.objects.filter(is_limited=False, permissions=None)
 ```
 
 Each legal hold among them (`kind="include"` without parties) is suspect, as
-`barriers.hold` never makes one. So is a wall whose audit trail says that
-permissions were added and never that they were taken off:
+`barriers.hold` never makes one. So is a wall whose audit trail has added
+permissions that it never took off:
 
 ```python
 for wall in Wall.objects.filter(is_limited=False, permissions=None):
-    changes = [
-        event.detail["permissions"]
-        for event in wall.audit_events.order_by("id")
-        if "permissions" in event.detail
-    ]
-    if changes and changes[-1] == "add":
-        print(wall.pk, wall.name)
+    missing = set()
+    for event in wall.audit_events.order_by("id"):
+        change = event.detail.get("permissions")
+        if change == "add":
+            missing |= set(event.detail["codenames"])
+        elif change == "remove":
+            missing -= set(event.detail["codenames"])
+        elif change == "clear":
+            missing.clear()
+    if missing:
+        print(wall.pk, wall.name, sorted(missing))
 ```
 
 To repair one, list the permissions it should block.
@@ -450,7 +457,8 @@ def forget_walls(sender, using, **kwargs):
 - **With or without the audit trail.** When nobody listens and nothing is
   audited, no query is added. When somebody does, a grant is still one
   statement; revoking from a queryset of objects or people, and `set_perms`,
-  first read what they are about to take away.
+  first read what they are about to take away. Changing the permissions a wall is
+  limited to always takes a few queries more, to keep `Wall.is_limited`.
 
 Not announced:
 
@@ -461,8 +469,9 @@ Not announced:
   `clean_orphan_obj_perms` removes (Django's `post_delete` covers all of them);
 - a wall losing one of its blocked permissions in a migration that deletes the
   `Permission` through `apps.get_model()`, for which Django sends no signals to
-  the receivers of the real model. Deleted in any other way, it is announced
-  (and audited) once for each wall;
+  the receivers of the real model. The same goes for raw SQL. `delete()` on a
+  permission, a queryset or a content type is announced (and audited) once for
+  each wall;
 - model-level permissions and group membership (Django's `m2m_changed`);
 - walls that start or expire by the clock.
 

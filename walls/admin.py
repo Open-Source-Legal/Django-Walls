@@ -15,7 +15,7 @@ from django.contrib import admin, messages
 from django.contrib.admin.utils import unquote
 from django.contrib.admin.widgets import FilteredSelectMultiple
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Exists, OuterRef
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404, redirect, render
@@ -436,6 +436,20 @@ class WallAdmin(admin.ModelAdmin):
         listed = Wall.permissions.through.objects.filter(wall_id=OuterRef("pk"))
         return super().get_queryset(request).annotate(_lists_any=Exists(listed))
 
+    def get_form(
+        self, request: HttpRequest, obj: Any = None, change: bool = False, **kwargs: Any
+    ) -> Any:
+        form = super().get_form(request, obj, change=change, **kwargs)
+        listed = form.base_fields.get("permissions")
+        if listed is not None and obj is not None and obj.is_limited:
+            if not obj.permissions.exists():
+                listed.help_text = _(
+                    "The permissions this wall was limited to were deleted, so it "
+                    "blocks nothing. Saving it with an empty list does not change "
+                    "that."
+                )
+        return form
+
     @admin.display(description=_("blocks"))
     def blocks(self, wall: Wall) -> Any:
         if wall.pk is None:
@@ -454,7 +468,7 @@ class WallAdmin(admin.ModelAdmin):
     def block_everything(self, request: HttpRequest, queryset: Any) -> None:
         """Saving the form with an empty list is no change for these walls."""
         walls = list(queryset.filter(is_limited=True, permissions__isnull=True))
-        with transaction.atomic(using=queryset.db):
+        with transaction.atomic(using=router.db_for_write(Wall)):
             for wall in walls:
                 self._audited(request, wall.permissions.clear)
                 self.log_change(request, wall, gettext("Blocks every permission."))

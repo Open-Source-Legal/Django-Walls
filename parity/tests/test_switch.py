@@ -305,6 +305,12 @@ from walls import barriers
 loader = MigrationLoader(connection)
 historical = loader.project_state(loader.graph.leaf_nodes()).apps
 barriers.hold("new", [group("target")], ["auth.change_group"])
+# One that a migration made, which ``migrate`` marks when it is done.
+change = historical.get_model("auth", "Permission").objects.get(codename="change_group")
+seeded = historical.get_model("walls", "Wall").objects.create(name="seeded")
+seeded.permissions.set([change])
+from django.core.management import call_command
+call_command("migrate", verbosity=0)
 historical.get_model("auth", "Permission").objects.filter(
     codename__in=["change_group", "delete_group"]
 ).delete()
@@ -315,5 +321,5 @@ report([
 ])
 """,
         )
-        == [3, True]
+        == [4, True]
     )

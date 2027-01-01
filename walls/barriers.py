@@ -480,9 +480,16 @@ class WallRing:
             else:
                 self._groups.setdefault(wall_id, set()).add(group_id)
         ctype_id = get_content_type(obj).pk
-        for wall_id, scoped_ctype, codename in Wall.permissions.through.objects.filter(
-            wall_id__in=ids
-        ).values_list("wall_id", "permission__content_type_id", "permission__codename"):
+        # The list and ``is_limited`` in one query: they change together.
+        rows = Wall.objects.filter(pk__in=ids).order_by()
+        for wall_id, limited, scoped_ctype, codename in rows.values_list(
+            "pk",
+            "is_limited",
+            "permissions__content_type_id",
+            "permissions__codename",
+        ):
+            if codename is None and not limited:
+                continue
             scope = self._scopes.setdefault(wall_id, set())
             if scoped_ctype == ctype_id:
                 scope.add(codename)
@@ -519,9 +526,7 @@ class WallRing:
     def _covers(self, wall: Any, codename: str | None) -> bool:
         scope = self._scopes.get(wall.pk)
         if scope is None:
-            # Nothing listed: every permission, or none if the ones it was
-            # limited to are gone.
-            return not wall.is_limited
+            return True  # blocks every permission
         return codename is not None and codename in scope
 
     def _stops(self, wall: Any, user_id: Any, group_ids: Iterable[Any]) -> bool:

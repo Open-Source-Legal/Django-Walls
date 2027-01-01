@@ -9,10 +9,12 @@ import threading
 from unittest import mock
 
 from django.apps import apps
+from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core import serializers
 from django.core.management import call_command
+from django.core.management.sql import emit_post_migrate_signal
 from django.db import connection, connections, transaction
 from django.db.models.signals import pre_delete
 from django.test import (
@@ -273,6 +275,18 @@ class DeletedPermissionTests(LimitedWallCase):
         doomed.delete()
         self.assertEqual(deletions(), [("Hold", [DELETE], 1)])
 
+    def test_a_wall_changed_after_a_failed_attempt_is_not_reported(self):
+        wall = barriers.hold("Hold", [self.acme], [f"{APP}.{CHANGE}"])
+        doomed = permission(CHANGE)
+        with mock.patch.object(audit, "_write", side_effect=ConnectionError):
+            with self.assertRaises(ConnectionError), transaction.atomic():
+                doomed.delete()
+        doomed = permission(CHANGE)
+        doomed._walls_losses = {doomed.pk: (CHANGE, [wall.pk])}  # as if refused
+        wall.permissions.set([permission(DELETE)])
+        doomed.delete()
+        self.assertEqual(deletions(), [])
+
     def test_the_price_of_deleting_a_permission_no_wall_lists(self):
         def queries(rows):
             with CaptureQueriesContext(connection) as captured:
@@ -430,13 +444,83 @@ class ChangedListTests(LimitedWallCase):
         Wall.objects.all().delete()
         self.assertEqual(load(saved), [True, False, False])
 
-    def test_rows_written_past_the_field_limit_the_wall_too(self):
-        wall = barriers.screen("Full", [self.associate], [self.merger])
-        Wall.permissions.through.objects.create(
-            wall_id=wall.pk, permission_id=permission(DELETE).pk
+    def test_a_fixture_of_a_wall_that_blocks_nothing(self):
+        """Restored over the same wall, which lists something again."""
+        permission(REVIEW).delete()
+        (saved,) = serializers.serialize("python", [Wall.objects.get()])
+        self.wall.permissions.add(permission(DELETE))
+        for row in serializers.deserialize("python", [saved]):
+            row.save()
+        self.assertFalse(self.wall.permissions.exists())
+        self.assertTrue(Wall.objects.get().is_limited)
+        self.assert_blocked(self.acme, self.associate, set())
+        Wall.objects.get().permissions.add(permission(DELETE))
+        Wall.objects.get().permissions.remove(permission(DELETE))
+        self.assertFalse(Wall.objects.get().is_limited)
+
+    def write_past_the_field(self):
+        Wall.objects.all().delete()
+        wall = barriers.screen("Seeded", [self.associate], [self.acme])
+        Wall.permissions.through.objects.bulk_create(
+            [
+                Wall.permissions.through(
+                    wall_id=wall.pk, permission_id=permission(DELETE).pk
+                )
+            ]
         )
-        self.assertTrue(barriers.is_walled(self.associate, self.merger, DELETE))
-        self.assertFalse(barriers.is_walled(self.associate, self.merger, VIEW))
+        self.assertFalse(Wall.objects.get().is_limited)
+        return wall
+
+    def test_rows_written_past_the_field_limit_the_wall_too(self):
+        self.write_past_the_field()
+        self.assert_blocked(self.acme, self.associate, {DELETE})
+        permission(DELETE).delete()
+        self.assert_blocked(self.acme, self.associate, set())
+        self.assertEqual(deletions(), [("Seeded", [DELETE], 0)])
+
+    def test_walls_made_by_a_migration_are_marked_afterwards(self):
+        wall = self.write_past_the_field()
+        full = barriers.screen("Full", [self.associate], [self.merger])
+        emit_post_migrate_signal(verbosity=0, interactive=False, db="default")
+        self.assertTrue(Wall.objects.get(pk=wall.pk).is_limited)
+        self.assertFalse(Wall.objects.get(pk=full.pk).is_limited)
+
+    def test_taking_one_of_several_off_a_list_that_was_not_marked(self):
+        wall = self.write_past_the_field()
+        Wall.permissions.through.objects.create(
+            wall_id=wall.pk, permission_id=permission(CHANGE).pk
+        )
+        wall.permissions.remove(permission(CHANGE))
+        self.assertTrue(Wall.objects.get().is_limited)
+
+    def test_the_codenames_are_only_looked_up_to_report_them(self):
+        def queries(change):
+            with CaptureQueriesContext(connection) as captured:
+                change()
+            return len(captured)
+
+        review = permission(REVIEW)
+        counts = []
+        for audited in (True, False):
+            with override_settings(WALLS_AUDIT_WALLS=audited):
+                counts.append(queries(lambda: self.wall.permissions.remove(review)))
+            self.wall.permissions.add(review)
+        # The names and the event.
+        self.assertEqual(counts[0] - counts[1], 2)
+
+    def test_a_ring_reads_the_list_and_the_mark_together(self):
+        query = Wall.objects.in_force
+
+        def and_then_clear(manager, at=None):
+            walls = list(query(at).filter(pk=self.wall.pk))
+            self.wall.permissions.clear()
+            return walls
+
+        with mock.patch.object(
+            barriers.WallRing, "_reaching", staticmethod(and_then_clear)
+        ):
+            ring = barriers.WallRing(self.acme)
+        self.assertTrue(ring.blocks(self.associate, [], VIEW))
 
 
 class MigrationStepTests(LimitedWallCase):
@@ -516,6 +600,11 @@ class AdminTests(LimitedWallCase):
             self.assertContains(response, f'<td class="field-blocks">{text}', count=1)
             change = self.client.get(reverse("admin:walls_wall_change", args=[wall.pk]))
             self.assertContains(change, f'<div class="readonly">{text}', count=1)
+            (
+                self.assertNotContains
+                if text.startswith("Nothing")
+                else self.assertContains
+            )(change, "Leave empty to block every permission")
         self.assertEqual(
             self.client.get(reverse("admin:walls_wall_add")).status_code, 200
         )
@@ -547,6 +636,37 @@ class AdminTests(LimitedWallCase):
         event = AuditEvent.objects.get()
         self.assertEqual((event.wall, event.actor), (spent, self.boss))
         self.assertEqual(event.detail, {"permissions": "clear", "codenames": []})
+        self.assertEqual(LogEntry.objects.get().object_id, str(spent.pk))
+
+    def test_the_action_leaves_walls_that_block_everything_alone(self):
+        full = barriers.screen("Full", [self.associate], [self.acme])
+        AuditEvent.objects.all().delete()
+        data = {"action": "block_everything", "_selected_action": [full.pk]}
+        response = self.client.post(self.changelist, data, follow=True)
+        self.assertContains(response, "now block every permission: 0")
+        self.assertFalse(AuditEvent.objects.exists())
+
+    def test_the_action_needs_the_permission_to_change_walls(self):
+        gone = new_permission("walls-gone")
+        barriers.screen("Spent", [self.associate], [self.acme], [gone])
+        gone.delete()
+        clerk = make_user("clerk", is_staff=True)
+        codenames = ("view_wall", "change_wall")
+        rows = [
+            Permission.objects.get(codename=code, content_type__app_label="walls")
+            for code in codenames
+        ]
+        clerk.user_permissions.add(rows[0])
+        self.client.force_login(clerk)
+        data = {
+            "action": "block_everything",
+            "_selected_action": [Wall.objects.get().pk],
+        }
+        self.client.post(self.changelist, data)
+        self.assertTrue(Wall.objects.get().is_limited)
+        clerk.user_permissions.add(rows[1])
+        self.client.post(self.changelist, data)
+        self.assertFalse(Wall.objects.get().is_limited)
 
 
 @package_defaults
@@ -583,30 +703,56 @@ class AutocommitTests(OnlyOurReceivers, TransactionTestCase):
             self.assertEqual(self.wall.permissions.count(), 2)
         self.assertEqual(deletions(), [])
 
-    @skipUnlessDBFeature("has_select_for_update", "test_db_allows_multiple_connections")
-    def test_two_who_each_take_off_one_empty_the_list_together(self):
-        """Neither sees the other's delete unless they take turns."""
-        removed, failures = threading.Event(), []
+    def while_open(self, first, second):
+        """``second``, on another connection, starts before ``first`` commits."""
+        done, failures = threading.Event(), []
 
         def other():
             try:
                 with transaction.atomic():
-                    Wall.objects.get(pk=self.wall.pk).permissions.remove(self.rows[1])
+                    second(Wall.objects.get(pk=self.wall.pk).permissions)
             except Exception as error:  # pragma: no cover
                 failures.append(error)
             finally:
-                removed.set()
+                done.set()
                 connections.close_all()
 
         thread = threading.Thread(target=other)
         with transaction.atomic():
-            self.wall.permissions.remove(self.rows[0])
+            first()
             thread.start()
-            self.assertFalse(removed.wait(0.5), "did not wait for its turn")
+            self.assertFalse(done.wait(0.5), "did not wait for its turn")
         thread.join(10)
         self.assertEqual(failures, [])
         self.assertFalse(self.wall.permissions.exists())
-        self.assertFalse(Wall.objects.get(pk=self.wall.pk).is_limited)
+        return Wall.objects.get(pk=self.wall.pk).is_limited
+
+    @skipUnlessDBFeature("has_select_for_update", "test_db_allows_multiple_connections")
+    def test_two_who_each_take_off_one_empty_the_list_together(self):
+        """Neither sees the other's delete unless they take turns."""
+        limited = self.while_open(
+            lambda: self.wall.permissions.remove(self.rows[0]),
+            lambda listed: listed.remove(self.rows[1]),
+        )
+        self.assertFalse(limited)
+
+    @skipUnlessDBFeature("has_select_for_update", "test_db_allows_multiple_connections")
+    def test_adding_what_is_being_taken_off_does_not_lift_the_wall(self):
+        """Django finds it listed, and adds nothing."""
+        limited = self.while_open(
+            self.wall.permissions.clear, lambda listed: listed.add(self.rows[0])
+        )
+        self.assertFalse(limited)
+
+    @skipUnlessDBFeature("has_select_for_update", "test_db_allows_multiple_connections")
+    def test_a_wall_edited_while_its_permission_is_deleted(self):
+        """The audit event refers to the wall the other one has locked."""
+        self.wall.permissions.remove(self.rows[1])
+        self.while_open(
+            lambda: Permission.objects.get(pk=self.rows[0].pk).delete(),
+            lambda listed: listed.remove(self.rows[0]),
+        )
+        self.assertEqual(deletions(), [("Hold", ["walls-seal"], 0)])
 
 
 @package_defaults

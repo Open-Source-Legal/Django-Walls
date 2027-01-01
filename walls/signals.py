@@ -20,11 +20,13 @@ from functools import wraps
 from typing import Any
 
 from django.apps import apps
-from django.db import transaction
+from django.db import router, transaction
+from django.db.models import Exists, F, OuterRef
 from django.db.models.signals import (
     class_prepared,
     m2m_changed,
     post_delete,
+    post_migrate,
     post_save,
     pre_delete,
     pre_save,
@@ -121,15 +123,14 @@ def wall_saved(
 ) -> None:
     from walls.models import AuditEvent
 
-    if kwargs.get("raw") and not instance.is_limited:
-        # A fixture from before ``is_limited``, loaded over a wall that lists
-        # permissions. If it lists the same ones, no other signal follows.
-        listed = _listed(using).filter(wall_id=instance.pk).exists()
-        if listed:
-            instance.is_limited = True
-            sender._base_manager.using(using).filter(pk=instance.pk).update(
-                is_limited=True
-            )
+    if kwargs.get("raw"):
+        # A fixture. Its list is set next, on this instance. Where that empties
+        # the list, it is not somebody asking to block everything.
+        instance._walls_limited_by_fixture = instance.is_limited
+        if not instance.is_limited:
+            # From before ``is_limited``? If the wall lists the same permissions
+            # already, no other signal follows.
+            mark_limited_walls(using, [instance.pk])
     action = (
         AuditEvent.Action.WALL_CREATED if created else AuditEvent.Action.WALL_UPDATED
     )
@@ -155,7 +156,7 @@ def wall_permissions_changed(
     from walls.models import AuditEvent
 
     if action.startswith("pre_"):
-        _before_permissions_change(instance, action, using)
+        _before_permissions_change(instance, using)
         return
     _after_permissions_change(instance, action, using)
     if not walls_reported():
@@ -173,21 +174,21 @@ def wall_permissions_changed(
     send_walls_changed(instance, AuditEvent.Action.WALL_UPDATED, using)
 
 
-def _before_permissions_change(wall: Any, action: str, using: str) -> None:
-    """Note what the list says now. The lock makes simultaneous changes to one
-    wall take turns: each must see what the other leaves of the list."""
+def _before_permissions_change(wall: Any, using: str) -> None:
+    """Note what the list says now.
+
+    Simultaneous changes to one wall take turns: each must see what the other
+    leaves of the list. The update that changes nothing takes the lock. Unlike
+    ``SELECT ... FOR UPDATE`` it lets rows that refer to the wall be written,
+    such as audit events, and SQLite waits for it.
+    """
     from walls.models import Wall
 
-    wall._walls_was_limited = (
-        Wall._base_manager.using(using)
-        .select_for_update()
-        .filter(pk=wall.pk)
-        .values_list("is_limited", flat=True)
-        .first()
-    )
-    wall._walls_had_permissions = (
-        action == "pre_remove" and _listed(using).filter(wall_id=wall.pk).exists()
-    )
+    walls = Wall._base_manager.using(using).filter(pk=wall.pk)
+    walls.update(is_limited=F("is_limited"))
+    wall._walls_before = walls.values_list(
+        "is_limited", Exists(_listed(using).filter(wall_id=OuterRef("pk")))
+    ).first()
 
 
 def _after_permissions_change(wall: Any, action: str, using: str) -> None:
@@ -195,17 +196,21 @@ def _after_permissions_change(wall: Any, action: str, using: str) -> None:
     every permission."""
     from walls.models import Wall
 
-    was_limited = wall.__dict__.pop("_walls_was_limited", None)
-    had_permissions = wall.__dict__.pop("_walls_had_permissions", False)
-    if action == "post_add":
-        limited = True
-    elif action == "post_clear":
+    was_limited, had_permissions = wall.__dict__.pop("_walls_before", None) or (
+        False,
+        False,
+    )
+    from_fixture = wall.__dict__.pop("_walls_limited_by_fixture", False)
+    if action == "post_clear":
         limited = False
     elif _listed(using).filter(wall_id=wall.pk).exists():
         limited = True
+    elif from_fixture:
+        limited = True  # it says that nothing is left, and that is so now
     else:
-        # Taking off what was not there empties nothing.
-        limited = bool(was_limited) and not had_permissions
+        # Nothing is listed now. If nothing was before, this call did not empty
+        # the list. (Adding what somebody else just took off adds nothing.)
+        limited = was_limited and not had_permissions
     if limited != was_limited:
         Wall._base_manager.using(using).filter(pk=wall.pk).update(is_limited=limited)
     wall.is_limited = limited
@@ -229,15 +234,47 @@ def remember_limited_walls(
     """
     if not walls_reported():
         return
-    walls = list(
+    walls = dict(
         _listed(using)
         .filter(permission_id=instance.pk)
-        .values_list("wall_id", flat=True)
+        .values_list("wall_id", "wall__is_limited")
     )
+    keeper = instance if origin is None else origin
+    losses = keeper.__dict__.setdefault("_walls_losses", {})
+    losses.pop(instance.pk, None)  # from an earlier attempt that failed
     if walls:
-        keeper = instance if origin is None else origin
-        losses = keeper.__dict__.setdefault("_walls_losses", {})
-        losses[instance.pk] = (instance.codename, walls)
+        losses[instance.pk] = (instance.codename, list(walls))
+        if not all(walls.values()):  # rows written past ``Wall.permissions``
+            mark_limited_walls(using, list(walls))
+
+
+def mark_limited_walls(
+    using: str, wall_ids: Any = None, wall_model: Any = None
+) -> None:
+    """Mark walls that list permissions and are not marked as limited yet."""
+    from walls.models import Wall
+
+    wall_model = wall_model or Wall
+    listed = wall_model.permissions.through._base_manager.using(using)
+    if wall_ids is not None:
+        listed = listed.filter(wall_id__in=wall_ids)
+    wall_model._base_manager.using(using).filter(
+        is_limited=False, pk__in=listed.values("wall_id")
+    ).update(is_limited=True)
+
+
+def mark_walls_of_migrations(
+    sender: Any, using: str, apps: Any = apps, **kwargs: Any
+) -> None:
+    """After ``migrate``: a data migration that makes walls uses models that
+    send no signals to the receivers here."""
+    try:
+        wall_model = apps.get_model("walls", "Wall")
+    except LookupError:  # migrated to zero
+        return
+    fields = {field.name for field in wall_model._meta.get_fields()}
+    if "is_limited" in fields and router.allow_migrate_model(using, wall_model):
+        mark_limited_walls(using, wall_model=wall_model)
 
 
 def report_limited_walls(
@@ -382,6 +419,11 @@ def connect() -> None:
         wall_permissions_changed,
         sender=Wall.permissions.through,
         dispatch_uid="walls.wall_permissions_changed",
+    )
+    post_migrate.connect(
+        mark_walls_of_migrations,
+        sender=apps.get_app_config("walls"),
+        dispatch_uid="walls.mark_walls_of_migrations",
     )
     for model in apps.get_models():
         _connect_model(model)
