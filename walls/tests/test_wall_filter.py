@@ -10,7 +10,8 @@ the way? Random walls, grants and questions; both must agree every time.
 
 import random
 
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
 from django.test import override_settings
 
 from walls import barriers
@@ -72,6 +73,14 @@ class Scenario:
                 permissions=rng.sample(scopes, rng.choice([0, 0, 1, 2, 4])),
                 is_active=rng.random() < 0.9,
             )
+        # And one about a permission that is deleted afterwards: no obstacle.
+        retired = Permission.objects.create(
+            codename=f"walls-retired-{seed}",
+            name="Retired",
+            content_type=ContentType.objects.get_for_model(Matter),
+        )
+        barriers.hold(f"wall-{seed}-retired", everything, [retired])
+        retired.delete()
         self._walled = {}
 
     def walled(self, user, obj, code):

@@ -209,7 +209,7 @@ def roll_back(project):
     plan = project.manage("walls", "migrate", "walls", "zero", "--plan")
     steps = [line for line in plan.splitlines() if line and not line.startswith(" ")]
     assert steps[0] == "Planned operations:"
-    assert len(steps) == 4 and all(line.startswith("walls.") for line in steps[1:])
+    assert len(steps) == 5 and all(line.startswith("walls.") for line in steps[1:])
     assert "Make django-guardian's tables hold" in plan
     project.manage("walls", "migrate", "-v0", "walls", "zero")
     project.manage("guardian", "migrate", "-v0")
@@ -245,3 +245,75 @@ remove_perm("auth.change_group", user("alice"), group("target"))
     project.manage("walls", "migrate", "-v0", "walls", "zero")
     project.manage("guardian", "migrate", "-v0")
     assert project.run("guardian", OUTCOME) == [False, False, False, ["change_group"]]
+
+
+#: As the code before walls.0004 would have left it: without the mark.
+WALLS_OF_OLD = """
+from django.db.migrations.loader import MigrationLoader
+old = MigrationLoader(connection).project_state(
+    [("walls", "0003_cascade_guardian_tables"), ("auth", "0012_alter_user_first_name_max_length")]
+).apps
+Wall = old.get_model("walls", "Wall")
+view, change, delete = (
+    old.get_model("auth", "Permission").objects.get(codename=f"{verb}_group")
+    for verb in ("view", "change", "delete")
+)
+alice = User.objects.create_user("alice")
+target = Group.objects.create(name="target")
+assign_perm("auth.view_group", alice, target)
+assign_perm("auth.change_group", alice, target)
+for name, listed in (("hold", [change, delete]), ("spent", [delete]), ("full", [])):
+    Wall.objects.create(name=name, kind="exclude").permissions.set(listed)
+"""
+
+WHO_IS_LIMITED = """
+from walls.models import Wall
+report(dict(Wall.objects.values_list("name", "is_limited")))
+"""
+
+
+def test_existing_walls_are_marked_and_unmarked(project):
+    project.manage("walls", "migrate", "-v0")
+    project.manage("walls", "migrate", "-v0", "walls", "0003")
+    project.run("walls", WALLS_OF_OLD)
+    marked = {"hold": True, "spent": True, "full": False}
+
+    project.manage("walls", "migrate", "-v0")
+    assert project.run("walls", WHO_IS_LIMITED) == marked
+    project.run("walls", "Permission.objects.get(codename='delete_group').delete()")
+    assert project.run("walls", WHO_IS_LIMITED) == marked
+
+    # Back: "spent" blocks everything again, and somebody should know.
+    project.manage("walls", "migrate", "-v0", "walls", "0003")
+    assert "block every permission again" in project.stderr
+    project.manage("walls", "migrate", "-v0")
+    assert project.run("walls", WHO_IS_LIMITED) == {**marked, "spent": False}
+
+
+def test_a_permission_deleted_by_a_migration_widens_nothing(project):
+    """A migration's models send no signals to ours."""
+    project.manage("walls", "migrate", "-v0")
+    project.manage("walls", "migrate", "-v0", "walls", "0003")
+    project.run("walls", WALLS_OF_OLD)
+    project.manage("walls", "migrate", "-v0")
+    assert (
+        project.run(
+            "walls",
+            """
+from django.db.migrations.loader import MigrationLoader
+from walls import barriers
+loader = MigrationLoader(connection)
+historical = loader.project_state(loader.graph.leaf_nodes()).apps
+barriers.hold("new", [group("target")], ["auth.change_group"])
+historical.get_model("auth", "Permission").objects.filter(
+    codename__in=["change_group", "delete_group"]
+).delete()
+from walls.models import Wall
+report([
+    Wall.objects.filter(is_limited=True, permissions=None).count(),
+    user("alice").has_perm("auth.view_group", group("target")),
+])
+""",
+        )
+        == [3, True]
+    )

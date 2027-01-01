@@ -26,6 +26,7 @@ from django.db.models.signals import (
     m2m_changed,
     post_delete,
     post_save,
+    pre_delete,
     pre_save,
 )
 from django.dispatch import Signal
@@ -120,6 +121,15 @@ def wall_saved(
 ) -> None:
     from walls.models import AuditEvent
 
+    if kwargs.get("raw") and not instance.is_limited:
+        # A fixture from before ``is_limited``, loaded over a wall that lists
+        # permissions. If it lists the same ones, no other signal follows.
+        listed = _listed(using).filter(wall_id=instance.pk).exists()
+        if listed:
+            instance.is_limited = True
+            sender._base_manager.using(using).filter(pk=instance.pk).update(
+                is_limited=True
+            )
     action = (
         AuditEvent.Action.WALL_CREATED if created else AuditEvent.Action.WALL_UPDATED
     )
@@ -144,7 +154,11 @@ def wall_permissions_changed(
 
     from walls.models import AuditEvent
 
-    if action not in ("post_add", "post_remove", "post_clear"):
+    if action.startswith("pre_"):
+        _before_permissions_change(instance, action, using)
+        return
+    _after_permissions_change(instance, action, using)
+    if not walls_reported():
         return
     codenames = sorted(
         Permission.objects.filter(pk__in=pk_set or ()).values_list(
@@ -157,6 +171,113 @@ def wall_permissions_changed(
         {"permissions": action.removeprefix("post_"), "codenames": codenames},
     )
     send_walls_changed(instance, AuditEvent.Action.WALL_UPDATED, using)
+
+
+def _before_permissions_change(wall: Any, action: str, using: str) -> None:
+    """Note what the list says now. The lock makes simultaneous changes to one
+    wall take turns: each must see what the other leaves of the list."""
+    from walls.models import Wall
+
+    wall._walls_was_limited = (
+        Wall._base_manager.using(using)
+        .select_for_update()
+        .filter(pk=wall.pk)
+        .values_list("is_limited", flat=True)
+        .first()
+    )
+    wall._walls_had_permissions = (
+        action == "pre_remove" and _listed(using).filter(wall_id=wall.pk).exists()
+    )
+
+
+def _after_permissions_change(wall: Any, action: str, using: str) -> None:
+    """Keep ``Wall.is_limited``: a list that is emptied on purpose stands for
+    every permission."""
+    from walls.models import Wall
+
+    was_limited = wall.__dict__.pop("_walls_was_limited", None)
+    had_permissions = wall.__dict__.pop("_walls_had_permissions", False)
+    if action == "post_add":
+        limited = True
+    elif action == "post_clear":
+        limited = False
+    elif _listed(using).filter(wall_id=wall.pk).exists():
+        limited = True
+    else:
+        # Taking off what was not there empties nothing.
+        limited = bool(was_limited) and not had_permissions
+    if limited != was_limited:
+        Wall._base_manager.using(using).filter(pk=wall.pk).update(is_limited=limited)
+    wall.is_limited = limited
+
+
+def _listed(using: str) -> Any:
+    """Which permissions are on which walls."""
+    from walls.models import Wall
+
+    return Wall.permissions.through._base_manager.using(using)
+
+
+def remember_limited_walls(
+    sender: Any, instance: Any, using: str, origin: Any = None, **kwargs: Any
+) -> None:
+    """Before a ``Permission`` is deleted: which walls list it?
+
+    Django deletes those rows without a signal, and before ``post_delete``.
+    What is found is kept on ``origin``, the object or queryset ``delete()``
+    was called on, so that a wall that loses several is reported once.
+    """
+    if not walls_reported():
+        return
+    walls = list(
+        _listed(using)
+        .filter(permission_id=instance.pk)
+        .values_list("wall_id", flat=True)
+    )
+    if walls:
+        keeper = instance if origin is None else origin
+        losses = keeper.__dict__.setdefault("_walls_losses", {})
+        losses[instance.pk] = (instance.codename, walls)
+
+
+def report_limited_walls(
+    sender: Any, instance: Any, using: str, origin: Any = None, **kwargs: Any
+) -> None:
+    """The walls stand as they did, limited to what is left. Say so.
+
+    By the first ``post_delete`` every permission of the call is gone.
+    """
+    from django.db.models import Count
+
+    from walls.models import AuditEvent, Wall
+
+    keeper = instance if origin is None else origin
+    losses = keeper.__dict__.pop("_walls_losses", None)
+    if not losses:
+        return
+    # Left over from an earlier attempt that failed?
+    kept = set(
+        sender._base_manager.using(using)
+        .filter(pk__in=list(losses))
+        .values_list("pk", flat=True)
+    )
+    codenames: dict[Any, list[str]] = {}
+    for pk, (codename, wall_ids) in losses.items():
+        if pk not in kept:
+            for wall_id in wall_ids:
+                codenames.setdefault(wall_id, []).append(codename)
+    walls = Wall._base_manager.using(using).filter(pk__in=list(codenames))
+    for wall in walls.annotate(_left=Count("permissions")).order_by("pk"):
+        audit.record_wall(
+            wall,
+            AuditEvent.Action.WALL_UPDATED,
+            {
+                "permissions": "deleted",
+                "codenames": sorted(codenames[wall.pk]),
+                "remaining": wall._left,
+            },
+        )
+        send_walls_changed(wall, AuditEvent.Action.WALL_UPDATED, using)
 
 
 def _surviving_wall(instance: Any, using: str) -> Any:
@@ -269,8 +390,19 @@ def connect() -> None:
 
 
 def _connect_model(sender: Any, **kwargs: Any) -> None:
+    from django.contrib.auth.models import Permission
+
     from walls.models import Wall, WallObject, WallParty
 
+    if sender._meta.concrete_model is Permission:  # itself or a proxy
+        _connected.add(sender)
+        for signal, handler in (
+            (pre_delete, remember_limited_walls),
+            (post_delete, report_limited_walls),
+        ):
+            signal.connect(
+                handler, sender=sender, dispatch_uid=f"walls.{handler.__name__}"
+            )
     for base, saved, deleted in (
         (Wall, wall_saved, wall_deleted),
         (WallParty, party_saved, party_deleted),

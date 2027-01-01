@@ -12,6 +12,16 @@ Added:
 
 Fixed:
 
+- Deleting the last permission a wall was limited to made the wall block
+  everything, including read; a legal hold then hid its files from everybody
+  ([#13](https://github.com/Open-Source-Legal/Django-Walls/issues/13)). Such a
+  wall now blocks nothing. The new field `Wall.is_limited` (migration
+  `walls.0004`) tells it from a wall whose list is empty on purpose, which
+  still blocks everything. Each wall that loses permissions this way gets one
+  audit event and one `walls_changed`, and the admin shows what a wall blocks.
+  **A wall that has already widened cannot be repaired automatically**: it looks
+  like one that was never limited. "Deleted permissions" in the README shows
+  how to find candidates.
 - After a move from django-guardian, deleting a user, group, permission or
   content type that had a generic guardian grant failed with an
   `IntegrityError`: the leftover guardian tables still referred to it

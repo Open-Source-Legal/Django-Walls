@@ -236,6 +236,9 @@ Points worth knowing:
 - **Walls can be scoped to permissions.** Leave `permissions` empty and the
   wall blocks everything, including read. List permissions and only those are
   blocked.
+- **A limited wall stays limited.** Deleting a `Permission` takes it off the
+  walls that list it. When the last one goes, the wall blocks nothing; see
+  [Deleted permissions](#deleted-permissions).
 - **Walls can be timed.** `starts_at`, `expires_at` and `is_active` decide
   whether a wall is in force.
 
@@ -252,6 +255,62 @@ barriers.hold(
     permissions=["matters.change_matter", "matters.delete_matter"],
 )
 ```
+
+### Deleted permissions
+
+Permissions get deleted: by hand, by a data migration that renames or retires
+one, or with their content type by `remove_stale_contenttypes`. A wall that was
+limited to them blocks what is left of its list, and **nothing once the list is
+empty**. It does not fall back to blocking everything, which would hide the
+files under a legal hold from everybody.
+
+The trade-off: if a permission is *replaced* by another one, nobody tells the
+wall. Until you list the new permission, the wall does not block it. Rename the
+`Permission` row instead (change its `codename`) and walls and grants follow.
+To see which walls are left without effect:
+
+```python
+Wall.objects.filter(is_limited=True, permissions=None)
+```
+
+The admin says so in the "blocks" column, and the audit trail has an entry with
+`"permissions": "deleted"` and `"remaining": 0`. Then list other permissions,
+switch the wall off, or make it block everything.
+
+Emptying the list yourself still means "block everything":
+`wall.permissions.clear()`, removing the last entry, or taking it out in the
+admin. Where nothing is listed any more there is nothing to take out, so saving
+the form or `wall.permissions.set([])` leaves such a wall as it is. Use
+`clear()`, or the admin action "Block every permission with selected walls that
+block nothing".
+
+`Wall.is_limited` is kept by Walls. Saving a wall does not write it, and rows
+written straight to `Wall.permissions.through` do not set it.
+
+**Walls that widened before this was fixed** (up to 0.2.0) look exactly like
+walls that were meant to block everything, so the migration `walls.0004` leaves
+them alone. Review the walls that list nothing:
+
+```python
+Wall.objects.filter(is_limited=False, permissions=None)
+```
+
+Each legal hold among them (`kind="include"` without parties) is suspect, as
+`barriers.hold` never makes one. So is a wall whose audit trail says that
+permissions were added and never that they were taken off:
+
+```python
+for wall in Wall.objects.filter(is_limited=False, permissions=None):
+    changes = [
+        event.detail["permissions"]
+        for event in wall.audit_events.order_by("id")
+        if "permissions" in event.detail
+    ]
+    if changes and changes[-1] == "add":
+        print(wall.pk, wall.name)
+```
+
+To repair one, list the permissions it should block.
 
 ### Where walls are applied
 
@@ -400,8 +459,10 @@ Not announced:
   `update()` on the wall models, which includes `wall.parties.add(party)`;
 - grants that go with a deleted object, account or `Permission`, and what
   `clean_orphan_obj_perms` removes (Django's `post_delete` covers all of them);
-- a wall losing one of its blocked permissions because the `Permission` itself
-  is deleted (`post_delete` on `Permission`);
+- a wall losing one of its blocked permissions in a migration that deletes the
+  `Permission` through `apps.get_model()`, for which Django sends no signals to
+  the receivers of the real model. Deleted in any other way, it is announced
+  (and audited) once for each wall;
 - model-level permissions and group membership (Django's `m2m_changed`);
 - walls that start or expire by the clock.
 

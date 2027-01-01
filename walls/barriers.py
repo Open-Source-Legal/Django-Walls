@@ -237,14 +237,15 @@ def _in_scope(
 ) -> QuerySet:
     """Keep walls that block at least one of ``codenames`` on ``model``.
 
-    A wall without listed permissions blocks everything. ``None`` (or no
-    codename at all) asks for those walls only, and so does a codename that
-    is not a permission of the model.
+    A wall that was never limited blocks everything. ``None`` (or no codename
+    at all) asks for those walls only, and so does a codename that is not a
+    permission of the model. A limited wall whose permissions have all been
+    deleted blocks nothing (see ``Wall.is_limited``).
     """
     from walls.models import Wall
 
     scope = Wall.permissions.through.objects.filter(wall_id=OuterRef("pk"))
-    unscoped = ~Exists(scope)
+    unscoped = Q(is_limited=False) & ~Exists(scope)
     named = [codename for codename in codenames if codename is not None]
     ids = list(registry.permission_ids(get_content_type(model), named).values())
     if not ids:
@@ -329,8 +330,8 @@ def grant_blocked(
     protected = WallObject.objects.filter(
         wall__in=applicable_walls(user), content_type=ctype
     ).filter(
-        # No listed permissions: the wall blocks everything.
-        Q(wall__permissions__isnull=True)
+        # Never limited to any permission: the wall blocks everything.
+        Q(wall__is_limited=False, wall__permissions__isnull=True)
         | Q(wall__permissions=OuterRef("permission_id"))
     )
     if generic:
@@ -518,7 +519,9 @@ class WallRing:
     def _covers(self, wall: Any, codename: str | None) -> bool:
         scope = self._scopes.get(wall.pk)
         if scope is None:
-            return True  # blocks every permission
+            # Nothing listed: every permission, or none if the ones it was
+            # limited to are gone.
+            return not wall.is_limited
         return codename is not None and codename in scope
 
     def _stops(self, wall: Any, user_id: Any, group_ids: Iterable[Any]) -> bool:
