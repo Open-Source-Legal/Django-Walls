@@ -688,7 +688,7 @@ class AutocommitTests(OnlyOurReceivers, TransactionTestCase):
         def refuse(**arguments):
             raise PermissionError("not today")
 
-        def fail(events):
+        def fail(events, *args):
             raise ConnectionError("the audit trail is full")
 
         everything = Permission.objects.filter(pk__in=[row.pk for row in self.rows])

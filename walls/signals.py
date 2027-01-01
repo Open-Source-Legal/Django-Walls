@@ -20,8 +20,8 @@ from functools import wraps
 from typing import Any
 
 from django.apps import apps
-from django.db import router, transaction
-from django.db.models import Exists, F, OuterRef
+from django.db import transaction
+from django.db.models import F
 from django.db.models.signals import (
     class_prepared,
     m2m_changed,
@@ -182,6 +182,8 @@ def _before_permissions_change(wall: Any, using: str) -> None:
     ``SELECT ... FOR UPDATE`` it lets rows that refer to the wall be written,
     such as audit events, and SQLite waits for it.
     """
+    from django.db.models import Exists, OuterRef
+
     from walls.models import Wall
 
     walls = Wall._base_manager.using(using).filter(pk=wall.pk)
@@ -268,6 +270,8 @@ def mark_walls_of_migrations(
 ) -> None:
     """After ``migrate``: a data migration that makes walls uses models that
     send no signals to the receivers here."""
+    from django.db import router
+
     try:
         wall_model = apps.get_model("walls", "Wall")
     except LookupError:  # migrated to zero
