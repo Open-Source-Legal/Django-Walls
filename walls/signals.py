@@ -168,34 +168,82 @@ def _surviving_wall(instance: Any, using: str) -> Any:
     return Wall.objects.using(using).filter(pk=instance.wall_id).first()
 
 
-def remember_wall(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
-    """Before a party or protected object is saved: which wall is it on now?
+@contextmanager
+def remembering(instance: Any) -> Iterator[None]:
+    """Keep what :func:`remember_row` noted for one save away from another save
+    of the same instance, such as a ``post_save`` receiver of a project makes."""
+    outer = instance.__dict__.get("_walls_before")
+    try:
+        yield
+    finally:
+        instance.__dict__.pop("_walls_before", None)
+        if outer is not None:
+            instance._walls_before = outer
 
-    Only asked when somebody listens. Saving may move the row to another wall,
-    and both of them change then.
+
+def remember_row(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
+    """Before a party or protected object is saved: what does the row say now?
+
+    Only asked when a change is audited or announced. Saving may put somebody
+    or something else in the row, or move it to another wall.
     """
-    instance._walls_previous_id = None
+    instance.__dict__.pop("_walls_before", None)
     # Not by ``_state.adding``: a fixture, or a row built by hand with its key,
-    # can move an existing one as well.
-    if instance.pk is not None and walls_watched():
-        instance._walls_previous_id = (
-            sender._base_manager.using(using)
-            .filter(pk=instance.pk)
-            .values_list("wall_id", flat=True)
-            .first()
-        )
+    # can change an existing one as well.
+    if instance.pk is None or not walls_reported():
+        return
+    rows = sender._base_manager.using(using).filter(pk=instance.pk)
+    if audit.walls_enabled() and transaction.get_connection(using).in_atomic_block:
+        # Of two edits at the same time, the second replaces what the first one
+        # stored. Without the lock it would record what was there before both.
+        rows = rows.select_for_update()
+    instance._walls_before = rows.first()
 
 
-def _announce_edit(instance: Any, using: str) -> None:
+def _find(model: Any, pk: Any, using: str) -> Any:
+    return model._base_manager.using(using).filter(pk=pk).first()
+
+
+def _record_edit(
+    sender: Any, instance: Any, before: Any, using: str, record: Any, names: Any
+) -> None:
+    """Audit what an edit did to an existing row: what it said before has left
+    its wall, what it says now has joined one. ``names`` are the fields that
+    say what the row lists."""
+    if before is None or not audit.walls_enabled():
+        return
+    # Read back, as the instance need not say what was stored: think of
+    # ``save(update_fields=...)``, or of a key given as text.
+    after = _find(sender, instance.pk, using)
+    fields = [sender._meta.get_field(name) for name in ("wall", *names)]
+
+    def entry(row: Any) -> list[Any]:
+        return [getattr(row, field.attname) for field in fields]
+
+    if after is not None and entry(after) == entry(before):
+        return
+    for row, added in ((before, False), (after, True)):
+        if row is None:  # a receiver has deleted it since
+            continue
+        # From the database that was written to; a replica may lag.
+        for field in fields:
+            pk = getattr(row, field.attname)
+            if field.is_relation and pk is not None:
+                related = _find(field.related_model, pk, using)
+                if related is not None:
+                    field.set_cached_value(row, related)
+        record(row.wall, [row], added=added)
+
+
+def _announce_edit(instance: Any, before: Any, using: str) -> None:
     """An existing row was saved: it may name somebody or something else now,
     or belong to another wall."""
     from walls.models import AuditEvent, Wall
 
     if not walls_watched():
         return
-    previous = instance.__dict__.pop("_walls_previous_id", None)
-    if previous is not None and previous != instance.wall_id:
-        left = Wall.objects.using(using).filter(pk=previous).first()
+    if before is not None and before.wall_id != instance.wall_id:
+        left = Wall.objects.using(using).filter(pk=before.wall_id).first()
         if left is not None:
             send_walls_changed(left, AuditEvent.Action.WALL_UPDATED, using)
     send_walls_changed(instance.wall, AuditEvent.Action.WALL_UPDATED, using)
@@ -207,11 +255,14 @@ def party_saved(
 ) -> None:
     from walls.models import AuditEvent
 
+    before = instance.__dict__.pop("_walls_before", None)
     if created:
         audit.record_wall_parties(instance.wall, [instance], added=True)
         send_walls_changed(instance.wall, AuditEvent.Action.PARTY_ADDED, using)
     else:
-        _announce_edit(instance, using)
+        record = audit.record_wall_parties
+        _record_edit(sender, instance, before, using, record, ("user", "group"))
+        _announce_edit(instance, before, using)
 
 
 def party_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
@@ -230,11 +281,16 @@ def object_saved(
 ) -> None:
     from walls.models import AuditEvent
 
+    before = instance.__dict__.pop("_walls_before", None)
     if created:
         audit.record_wall_objects(instance.wall, [instance], added=True)
         send_walls_changed(instance.wall, AuditEvent.Action.OBJECT_PROTECTED, using)
     else:
-        _announce_edit(instance, using)
+        record = audit.record_wall_objects
+        _record_edit(
+            sender, instance, before, using, record, ("content_type", "object_pk")
+        )
+        _announce_edit(instance, before, using)
 
 
 def object_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
@@ -282,7 +338,7 @@ def _connect_model(sender: Any, **kwargs: Any) -> None:
         uid = f"walls.{saved.__name__}"
         post_save.connect(saved, sender=sender, dispatch_uid=uid)
         if base is not Wall:
-            pre_save.connect(remember_wall, sender=sender, dispatch_uid=uid)
+            pre_save.connect(remember_row, sender=sender, dispatch_uid=uid)
         # Deleting a child of multi-table inheritance also sends the signal
         # for the parent row, which is the one connected here.
         if sender._meta.concrete_model is base:

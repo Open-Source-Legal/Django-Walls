@@ -62,16 +62,17 @@ class _Reported(models.Model):
         abstract = True
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        from walls.signals import walls_reported
+        from walls.signals import remembering, walls_reported
 
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         # The caller's transaction will do. A block of our own would condemn it
         # for errors that come before the write, such as a ValidationError from
         # a ``pre_save`` receiver, which the caller may want to live with.
         if transaction.get_connection(using).in_atomic_block or not walls_reported():
-            super().save(*args, **kwargs)
+            with remembering(self):
+                super().save(*args, **kwargs)
             return
-        with transaction.atomic(using=using):
+        with transaction.atomic(using=using), remembering(self):
             super().save(*args, **kwargs)
 
 

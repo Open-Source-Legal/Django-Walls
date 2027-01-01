@@ -1,23 +1,36 @@
 """The audit trail of access-control changes."""
 
+import threading
 import uuid
+from unittest import skipUnless
 
 from django.contrib.auth.models import AnonymousUser
+from django.contrib.contenttypes.models import ContentType
+from django.core import serializers
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import connection, connections, transaction
+from django.db.models.signals import post_save
 from django.http import HttpResponse
-from django.test import RequestFactory, override_settings
+from django.test import (
+    RequestFactory,
+    TestCase,
+    TransactionTestCase,
+    override_settings,
+    skipUnlessDBFeature,
+)
+from django.test.utils import isolate_apps
 
 from walls import audit, barriers
 from walls.middleware import AuditActorMiddleware
-from walls.models import AuditEvent, Wall, WallParty
+from walls.models import AuditEvent, Wall, WallObject, WallParty
 from walls.shortcuts import (
     assign_perm,
     assign_perms,
     remove_perm,
     set_perms,
 )
-from walls.testapp.models import Matter
-from walls.tests.base import WallsTestCase, permission
+from walls.testapp.models import Artifact, Matter
+from walls.tests.base import WallsTestCase, make_user, package_defaults, permission
 
 A = AuditEvent.Action
 
@@ -128,6 +141,323 @@ class WallAuditTests(WallsTestCase):
         event.wall_name = "tampered"
         with self.assertRaises(TypeError):
             event.save()
+
+
+def trail(alias="default"):
+    """Each event as ``(action, wall, who or what)``, oldest first."""
+    return [
+        (event.action, event.wall_name, event.principal_repr or event.object_pk)
+        for event in AuditEvent.objects.using(alias).order_by("id")
+    ]
+
+
+class EditedRowTests(WallsTestCase):
+    """An existing party or protected object is saved with something else in it."""
+
+    def setUp(self):
+        super().setUp()
+        self.wall = barriers.screen("One", [self.associate], [self.acme])
+        self.other = barriers.screen("Two")
+        self.party = self.wall.parties.get()
+        self.row = self.wall.protected_objects.get()
+        AuditEvent.objects.all().delete()
+
+    def test_one_user_for_another(self):
+        self.party.user = self.outsider
+        with audit.actor(self.partner):
+            self.party.save()
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "One", str(self.outsider)),
+            ],
+        )
+        left, joined = AuditEvent.objects.order_by("id")
+        self.assertEqual((left.user, joined.user), (self.associate, self.outsider))
+        for event in (left, joined):
+            self.assertEqual(event.actor, self.partner)
+            self.assertEqual(event.wall, self.wall)
+            self.assertEqual(event.detail, {"kind": Wall.Kind.EXCLUDE})
+
+    def test_a_user_for_a_group_and_back(self):
+        self.party.user, self.party.group = None, self.team
+        self.party.save()
+        self.party.user, self.party.group = self.associate, None
+        self.party.save()
+        self.assertEqual(
+            list(
+                AuditEvent.objects.order_by("id").values_list("action", "user", "group")
+            ),
+            [
+                (A.PARTY_REMOVED, self.associate.pk, None),
+                (A.PARTY_ADDED, None, self.team.pk),
+                (A.PARTY_REMOVED, None, self.team.pk),
+                (A.PARTY_ADDED, self.associate.pk, None),
+            ],
+        )
+
+    def test_one_object_for_another(self):
+        self.row.object_pk = str(self.merger.pk)
+        self.row.save()
+        # Another kind of object, with the same key as far as anybody knows.
+        self.row.content_type = ContentType.objects.get_for_model(Artifact)
+        self.row.save()
+        matters, artifacts = (
+            ContentType.objects.get_for_model(model).pk for model in (Matter, Artifact)
+        )
+        acme, merger = str(self.acme.pk), str(self.merger.pk)
+        self.assertEqual(
+            list(
+                AuditEvent.objects.order_by("id").values_list(
+                    "action", "wall", "content_type", "object_pk"
+                )
+            ),
+            [
+                (A.OBJECT_RELEASED, self.wall.pk, matters, acme),
+                (A.OBJECT_PROTECTED, self.wall.pk, matters, merger),
+                (A.OBJECT_RELEASED, self.wall.pk, matters, merger),
+                (A.OBJECT_PROTECTED, self.wall.pk, artifacts, merger),
+            ],
+        )
+
+    def test_a_row_moved_to_another_wall(self):
+        Wall.objects.filter(pk=self.other.pk).update(kind=Wall.Kind.INCLUDE)
+        self.party.wall_id = self.row.wall_id = self.other.pk
+        self.party.save()
+        self.row.save()
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "Two", str(self.associate)),
+                (A.OBJECT_RELEASED, "One", str(self.acme.pk)),
+                (A.OBJECT_PROTECTED, "Two", str(self.acme.pk)),
+            ],
+        )
+        self.assertEqual(
+            [event.detail["kind"] for event in AuditEvent.objects.order_by("id")],
+            ["exclude", "include"] * 2,
+        )
+
+    def test_edits_that_change_nobody_are_not_recorded(self):
+        self.party.note = "Acted for Beta until 2024"
+        self.party.save()
+        self.row.save()
+        # The same values, spelled as a form or a script may spell them.
+        self.party.user_id = str(self.associate.pk)
+        self.party.save()
+        self.row.object_pk = self.acme.pk
+        self.row.save()
+        self.assertEqual(trail(), [])
+
+    def test_only_what_is_stored_is_recorded(self):
+        self.party.user = self.outsider
+        self.party.note = "checked"
+        self.party.save(update_fields=["note"])
+        self.assertEqual(trail(), [])
+        self.party.save(update_fields=["user"])
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "One", str(self.outsider)),
+            ],
+        )
+
+    def test_a_row_rebuilt_from_its_key(self):
+        WallParty(
+            pk=self.party.pk,
+            wall=self.wall,
+            user=self.outsider,
+            added_at=self.party.added_at,
+        ).save()
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "One", str(self.outsider)),
+            ],
+        )
+
+    def test_a_fixture_loaded_over_existing_rows(self):
+        self.party.user, self.row.object_pk = self.outsider, str(self.merger.pk)
+        fixture = serializers.serialize("json", [self.party, self.row])
+        for _ in range(2):  # the second time it changes nothing
+            for loaded in serializers.deserialize("json", fixture):
+                loaded.save()
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "One", str(self.outsider)),
+                (A.OBJECT_RELEASED, "One", str(self.acme.pk)),
+                (A.OBJECT_PROTECTED, "One", str(self.merger.pk)),
+            ],
+        )
+
+    def test_proxies(self):
+        with isolate_apps("walls.testapp"):
+
+            class Screened(WallParty):
+                class Meta:
+                    app_label = "walls_testapp"
+                    proxy = True
+
+        party = Screened.objects.get()
+        party.user = self.outsider
+        party.save()
+        self.assertEqual(
+            [action for action, *_ in trail()], [A.PARTY_REMOVED, A.PARTY_ADDED]
+        )
+
+    def test_a_receiver_that_saves_the_row_again(self):
+        """It has run, and saved, before Walls gets to see the first save."""
+
+        def stamp(sender, instance, **kwargs):
+            if instance.note != "stamped":
+                instance.note = "stamped"
+                instance.save()
+
+        ours = post_save.receivers
+        post_save.receivers = []
+        post_save.connect(stamp, sender=WallParty)
+        post_save.receivers += ours
+        post_save.sender_receivers_cache.clear()
+        try:
+            self.party.user = self.outsider
+            self.party.save()
+        finally:
+            post_save.disconnect(stamp, sender=WallParty)
+        self.party.refresh_from_db()
+        self.assertEqual(self.party.note, "stamped")
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "One", str(self.associate)),
+                (A.PARTY_ADDED, "One", str(self.outsider)),
+            ],
+        )
+
+    @override_settings(WALLS_AUDIT_WALLS=False)
+    def test_switched_off_it_costs_nothing(self):
+        self.party.user = self.outsider
+        self.row.object_pk = str(self.merger.pk)
+        with self.assertNumQueries(2):
+            self.party.save()
+            self.row.save()
+        self.assertEqual(trail(), [])
+
+
+@package_defaults
+class SimultaneousEditTests(TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update", "test_db_allows_multiple_connections")
+    def test_the_second_edit_replaces_what_the_first_one_stored(self):
+        alice, bob, carol = (make_user(name) for name in ("alice", "bob", "carol"))
+        wall = barriers.screen("Busy", [alice])
+        AuditEvent.objects.all().delete()
+        mine, theirs = wall.parties.get(), wall.parties.get()
+        started = threading.Event()
+
+        def edit():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET application_name = 'walls-second-edit'")
+                started.set()
+                theirs.user = carol
+                theirs.save()
+            finally:
+                connection.close()
+
+        second = threading.Thread(target=edit)
+        with transaction.atomic():
+            mine.user = bob
+            mine.save()
+            second.start()
+            self.assertTrue(started.wait(10))
+            self.assertTrue(self.is_blocked("walls-second-edit"))
+        second.join(10)
+        self.assertEqual(
+            trail(),
+            [
+                (A.PARTY_REMOVED, "Busy", str(alice)),
+                (A.PARTY_ADDED, "Busy", str(bob)),
+                (A.PARTY_REMOVED, "Busy", str(bob)),
+                (A.PARTY_ADDED, "Busy", str(carol)),
+            ],
+        )
+
+    def is_blocked(self, name):
+        if connection.vendor != "postgresql":
+            self.skipTest("asks PostgreSQL who is waiting")
+        pause = threading.Event()
+        for _ in range(200):
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT count(*) FROM pg_stat_activity WHERE application_name = %s"
+                    " AND cardinality(pg_blocking_pids(pid)) > 0",
+                    [name],
+                )
+                if cursor.fetchone()[0]:
+                    return True
+            pause.wait(0.05)
+        return False
+
+
+class AllOnOther:
+    def db_for_read(self, model, **hints):
+        return "other"
+
+    db_for_write = db_for_read
+
+    def allow_relation(self, *args, **hints):
+        return True
+
+
+class ReadsFromReplica(AllOnOther):
+    """Reads go to "other", which has nothing yet."""
+
+    def db_for_write(self, model, **hints):
+        return "default"
+
+
+@skipUnless("other" in connections, "needs a second database")
+@package_defaults
+class EditedRowOnASecondDatabaseTests(TestCase):
+    databases = {"default", "other"}
+
+    def check(self, alias):
+        users = type(make_user()).objects.using(alias)
+        alice, bob = (users.create(username=f"far-{name}") for name in ("a", "b"))
+        wall = Wall.objects.using(alias).create(name="Far")
+        party = WallParty.objects.using(alias).create(wall=wall, user=alice)
+        row = WallObject.objects.using(alias).create(
+            wall=wall,
+            content_type=ContentType.objects.db_manager(alias).get_for_model(Matter),
+            object_pk="1",
+        )
+        AuditEvent.objects.using(alias).all().delete()
+        party.user_id, row.object_pk = bob.pk, "2"
+        party.save(using=alias)
+        row.save(using=alias)
+        self.assertEqual(
+            trail(alias),
+            [
+                (A.PARTY_REMOVED, "Far", str(alice)),
+                (A.PARTY_ADDED, "Far", str(bob)),
+                (A.OBJECT_RELEASED, "Far", "1"),
+                (A.OBJECT_PROTECTED, "Far", "2"),
+            ],
+        )
+
+    @override_settings(DATABASE_ROUTERS=["walls.tests.test_audit.AllOnOther"])
+    def test_everything_is_on_another_database(self):
+        self.check("other")
+        self.assertFalse(AuditEvent.objects.using("default").exists())
+
+    @override_settings(DATABASE_ROUTERS=["walls.tests.test_audit.ReadsFromReplica"])
+    def test_a_replica_that_lags_is_not_asked(self):
+        self.check("default")
 
 
 class GrantAuditTests(WallsTestCase):

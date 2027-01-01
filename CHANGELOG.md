@@ -42,6 +42,13 @@ Fixed:
   grants something at that moment.
 - Changes made through a proxy of `Wall`, `WallParty` or `WallObject` are
   audited.
+- Editing an existing wall party or protected object is audited. The admin and
+  `save()` could take one person off a wall and put another on it, or move a
+  row to another wall, without the audit trail naming either
+  ([#12](https://github.com/Open-Source-Legal/Django-Walls/issues/12)). It now
+  has a `party_removed` or `object_released` event for what left and a
+  `party_added` or `object_protected` event for what joined. While wall changes
+  are audited, saving an existing row reads it before and after.
 
 ## 0.2.0 (2026-12-22)
 
