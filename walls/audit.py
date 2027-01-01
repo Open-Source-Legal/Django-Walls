@@ -19,10 +19,12 @@ code with :func:`actor`, or for every request by installing
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
+
+from django.db import router
 
 from walls.conf import settings as walls_settings
 
@@ -79,11 +81,22 @@ def _principal(field: str, principal: Any) -> dict[str, Any]:
     return {field: principal, "principal_repr": _text(principal)}
 
 
-def _write(events: list[Any]) -> None:
+def database(row: Any) -> str:
+    """Where the events about ``row`` go: where a router says, or else to the
+    database ``row`` is in, as the links would lead astray in any other."""
+    from walls.models import AuditEvent
+
+    return router.db_for_write(AuditEvent, instance=row)
+
+
+def _write(events: list[Any], about: Any = None) -> None:
     if events:
         from walls.models import AuditEvent
 
-        AuditEvent.objects.bulk_create(events)
+        events_in = AuditEvent.objects
+        if about is not None:
+            events_in = events_in.using(database(about))
+        events_in.bulk_create(events)
 
 
 def _record_permission_events(
@@ -155,11 +168,12 @@ def record_wall(wall: Any, action: str, detail: dict[str, Any] | None = None) ->
     fields = _wall(wall)
     if action == AuditEvent.Action.WALL_DELETED:
         fields["wall_id"] = None  # the row is going away
-    _write([AuditEvent(action=action, detail=detail or {}, **fields, **_base())])
+    event = AuditEvent(action=action, detail=detail or {}, **fields, **_base())
+    _write([event], about=wall)
 
 
 def record_wall_parties(
-    wall: Any, parties: Iterable[Any], *, added: bool, link: bool = True
+    wall: Any, parties: Sequence[Any], *, added: bool, link: bool = True
 ) -> None:
     """Record parties joining or leaving a wall.
 
@@ -177,7 +191,8 @@ def record_wall_parties(
         [
             AuditEvent(action=action, **_party_fields(party, wall.kind, link), **base)
             for party in parties
-        ]
+        ],
+        about=parties[0] if parties else None,
     )
 
 
@@ -210,7 +225,7 @@ def _party_fields(party: Any, kind: str, link: bool) -> dict[str, Any]:
 
 
 def record_wall_objects(
-    wall: Any, rows: Iterable[Any], *, added: bool, link: bool = True
+    wall: Any, rows: Sequence[Any], *, added: bool, link: bool = True
 ) -> None:
     """Record objects going behind, or coming out from behind, a wall."""
     if not walls_enabled():
@@ -233,5 +248,6 @@ def record_wall_objects(
                 **base,
             )
             for row in rows
-        ]
+        ],
+        about=rows[0] if rows else None,
     )

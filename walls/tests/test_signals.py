@@ -683,7 +683,8 @@ class WallSignalTests(OnlyOurReceivers, WallsTestCase):
                 with self.assertNumQueries(1):
                     row.save()
             # The audit trail wants to know what was replaced, if anything.
-            with self.assertNumQueries(3):
+            locks = connection.features.has_select_for_update
+            with self.assertNumQueries(3 if locks else 4):
                 row.save()
 
     def test_proxies_are_heard(self):
@@ -853,10 +854,10 @@ class AutocommitTests(OnlyOurReceivers, TransactionTestCase):
         ready = []
         write = audit._write
 
-        def fail(events):
+        def fail(events, **kwargs):
             if ready and events:
                 raise ConnectionError("the audit trail is full")
-            write(events)
+            write(events, **kwargs)
 
         changes = self.changes
 

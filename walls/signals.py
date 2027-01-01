@@ -21,6 +21,7 @@ from typing import Any
 
 from django.apps import apps
 from django.db import transaction
+from django.db.models import F
 from django.db.models.signals import (
     class_prepared,
     m2m_changed,
@@ -132,7 +133,8 @@ def wall_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
 
     # Events written while the wall was being torn down must not keep
     # pointing at it; their ``wall_name`` still identifies it.
-    AuditEvent.objects.filter(wall_id=instance.pk).update(wall=None)
+    events = AuditEvent.objects.using(audit.database(instance))
+    events.filter(wall_id=instance.pk).update(wall=None)
     audit.record_wall(instance, AuditEvent.Action.WALL_DELETED, _snapshot(instance))
     send_walls_changed(instance, AuditEvent.Action.WALL_DELETED, using)
 
@@ -170,33 +172,60 @@ def _surviving_wall(instance: Any, using: str) -> Any:
 
 @contextmanager
 def remembering(instance: Any) -> Iterator[None]:
-    """Keep what :func:`remember_row` noted for one save away from another save
-    of the same instance, such as a ``post_save`` receiver of a project makes."""
-    outer = instance.__dict__.get("_walls_before")
+    """Around one save: what :func:`remember_row` noted is for this save only.
+
+    A project's receiver may save the instance again meanwhile. That save goes
+    on from what the outer one noted, and the outer one from what it recorded.
+    """
+    noted = instance.__dict__
+    outer = noted.get("_walls_before")
+    inner = None
     try:
         yield
+        inner = noted.get("_walls_before")
     finally:
-        instance.__dict__.pop("_walls_before", None)
+        noted.pop("_walls_before", None)
         if outer is not None:
-            instance._walls_before = outer
+            same = inner is not None and inner.pk == outer.pk
+            instance._walls_before = inner if same else outer
 
 
-def remember_row(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
+def remember_row(
+    sender: Any, instance: Any, using: str, raw: bool = False, **kwargs: Any
+) -> None:
     """Before a party or protected object is saved: what does the row say now?
 
     Only asked when a change is audited or announced. Saving may put somebody
     or something else in the row, or move it to another wall.
     """
+    from walls.models import WallObject, WallParty
+
+    # The row with the wall in it, also for a child of multi-table inheritance.
+    model = WallParty if isinstance(instance, WallParty) else WallObject
+    pk = getattr(instance, model._meta.pk.attname)
+    if pk is None:
+        link = sender._meta.get_ancestor_link(model)
+        pk = getattr(instance, link.attname) if link is not None else None
+    audited = audit.walls_enabled()
+    noted = instance.__dict__.get("_walls_before")
+    if noted is not None and noted.pk == pk and audited and not raw:
+        return  # a save within a save, see ``remembering``
     instance.__dict__.pop("_walls_before", None)
     # Not by ``_state.adding``: a fixture, or a row built by hand with its key,
     # can change an existing one as well.
-    if instance.pk is None or not walls_reported():
+    if pk is None or not (audited or walls_watched()):
         return
-    rows = sender._base_manager.using(using).filter(pk=instance.pk)
-    if audit.walls_enabled() and transaction.get_connection(using).in_atomic_block:
+    rows = model._base_manager.using(using).filter(pk=pk)
+    connection = transaction.get_connection(using)
+    if audited and connection.in_atomic_block:
         # Of two edits at the same time, the second replaces what the first one
-        # stored. Without the lock it would record what was there before both.
-        rows = rows.select_for_update()
+        # stored. Without a lock it would record what was there before both.
+        if connection.features.has_select_for_update:
+            rows = rows.select_for_update()
+        else:
+            # SQLite locks when it writes. A transaction that reads first is
+            # refused at once, without waiting, if somebody else wrote since.
+            rows.update(wall=F("wall"))
     instance._walls_before = rows.first()
 
 
@@ -205,17 +234,22 @@ def _find(model: Any, pk: Any, using: str) -> Any:
 
 
 def _record_edit(
-    sender: Any, instance: Any, before: Any, using: str, record: Any, names: Any
+    instance: Any, before: Any, using: str, raw: bool, record: Any, names: Any
 ) -> None:
     """Audit what an edit did to an existing row: what it said before has left
     its wall, what it says now has joined one. ``names`` are the fields that
     say what the row lists."""
+    from walls.models import Wall
+
     if before is None or not audit.walls_enabled():
         return
     # Read back, as the instance need not say what was stored: think of
     # ``save(update_fields=...)``, or of a key given as text.
-    after = _find(sender, instance.pk, using)
-    fields = [sender._meta.get_field(name) for name in ("wall", *names)]
+    model = type(before)
+    after = _find(model, before.pk, using)
+    if not raw:  # a raw save, as of a fixture, is not in ``remembering``
+        instance._walls_before = after
+    fields = [model._meta.get_field(name) for name in ("wall", *names)]
 
     def entry(row: Any) -> list[Any]:
         return [getattr(row, field.attname) for field in fields]
@@ -230,6 +264,9 @@ def _record_edit(
             pk = getattr(row, field.attname)
             if field.is_relation and pk is not None:
                 related = _find(field.related_model, pk, using)
+                if related is None and field.name == "wall":
+                    # A fixture may bring the wall after its parties.
+                    related = Wall(pk=pk, kind="")
                 if related is not None:
                     field.set_cached_value(row, related)
         record(row.wall, [row], added=added)
@@ -251,17 +288,24 @@ def _announce_edit(instance: Any, before: Any, using: str) -> None:
 
 @_condemning
 def party_saved(
-    sender: Any, instance: Any, created: bool, using: str, **kwargs: Any
+    sender: Any,
+    instance: Any,
+    created: bool,
+    using: str,
+    raw: bool = False,
+    **kwargs: Any,
 ) -> None:
     from walls.models import AuditEvent
 
     before = instance.__dict__.pop("_walls_before", None)
+    record = audit.record_wall_parties
+    if created and before is None:
+        record(instance.wall, [instance], added=True)
+    else:  # also a new child row for a parent row that was there
+        _record_edit(instance, before, using, raw, record, ("user", "group"))
     if created:
-        audit.record_wall_parties(instance.wall, [instance], added=True)
         send_walls_changed(instance.wall, AuditEvent.Action.PARTY_ADDED, using)
     else:
-        record = audit.record_wall_parties
-        _record_edit(sender, instance, before, using, record, ("user", "group"))
         _announce_edit(instance, before, using)
 
 
@@ -277,19 +321,26 @@ def party_deleted(sender: Any, instance: Any, using: str, **kwargs: Any) -> None
 
 @_condemning
 def object_saved(
-    sender: Any, instance: Any, created: bool, using: str, **kwargs: Any
+    sender: Any,
+    instance: Any,
+    created: bool,
+    using: str,
+    raw: bool = False,
+    **kwargs: Any,
 ) -> None:
     from walls.models import AuditEvent
 
     before = instance.__dict__.pop("_walls_before", None)
+    record = audit.record_wall_objects
+    if created and before is None:
+        record(instance.wall, [instance], added=True)
+    else:  # also a new child row for a parent row that was there
+        _record_edit(
+            instance, before, using, raw, record, ("content_type", "object_pk")
+        )
     if created:
-        audit.record_wall_objects(instance.wall, [instance], added=True)
         send_walls_changed(instance.wall, AuditEvent.Action.OBJECT_PROTECTED, using)
     else:
-        record = audit.record_wall_objects
-        _record_edit(
-            sender, instance, before, using, record, ("content_type", "object_pk")
-        )
         _announce_edit(instance, before, using)
 
 

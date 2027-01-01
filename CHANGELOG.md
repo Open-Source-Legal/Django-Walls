@@ -48,7 +48,12 @@ Fixed:
   ([#12](https://github.com/Open-Source-Legal/Django-Walls/issues/12)). It now
   has a `party_removed` or `object_released` event for what left and a
   `party_added` or `object_protected` event for what joined. While wall changes
-  are audited, saving an existing row reads it before and after.
+  are audited, saving an existing row costs two or three more queries, and some
+  more when there is something to record.
+- The audit events of a wall in another database than the default one
+  (`save(using=...)`) went to the default database, and linked to whatever had
+  the same keys there. They now go where the wall is, unless a database router
+  has a place for `AuditEvent`.
 
 ## 0.2.0 (2026-12-22)
 
