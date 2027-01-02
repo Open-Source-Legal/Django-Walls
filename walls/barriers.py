@@ -571,13 +571,22 @@ class WallRing:
             together.setdefault(frozenset(wall_ids), set()).add(codename)
         return list(together.values())
 
-    def walled_users_q(self, codename: str | None = None) -> Q:
-        """``Q`` on the user model matching users kept away from the object."""
+    def walled_users_q(
+        self, codename: str | None = None, *, limited_only: bool = False
+    ) -> Q:
+        """``Q`` on the user model matching users kept away from the object.
+
+        ``limited_only`` leaves out the walls that block every permission, for
+        a caller that has applied those already. The people on a wall are
+        parameters of the query, so each wall should be in it once.
+        """
         from walls.utils import group_member_ids
 
         walled = Q(pk__in=[])
         for wall in self.walls:
             if not self._covers(wall, codename):
+                continue
+            if limited_only and wall.pk not in self._scopes:
                 continue
             listed = Q(pk__in=list(self._users.get(wall.pk, ())))
             groups = self._groups.get(wall.pk)

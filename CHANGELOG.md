@@ -72,6 +72,8 @@ Fixed:
   permissions and no wall takes that one away; without it, if anything they hold
   is left. The queryset and the dict of `attach_perms=True` list the same
   people. An inactive user whose every grant is walled off is no longer listed.
+  A name in `only_with_perms_in` that is no permission of the model, or has an
+  app label, no longer gets superusers past such a wall.
 
 ## 0.2.0 (2026-12-22)
 

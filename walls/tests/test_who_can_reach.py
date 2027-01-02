@@ -136,6 +136,48 @@ class LimitedWallTests(WallsTestCase):
         # A superuser is asked for nothing, and is listed as without walls.
         self.assertEqual(listed(self.acme, "sign_matter", with_superusers=True), {boss})
 
+    def test_a_name_that_matches_no_grant_lets_no_superuser_in(self):
+        """With an app label, or misspelled next to a real one."""
+        boss = make_user("boss", is_superuser=True)
+        barriers.hold("Hold", [self.acme], [f"{APP}.{CHANGE}"])
+        for options in ({"with_superusers": True}, {}):
+            if not options:
+                assign_perm(CHANGE, boss, self.acme)
+            for asked in (
+                [f"{APP}.{CHANGE}"],
+                [CHANGE, "chnage_matter"],
+                [CHANGE, f"{APP}.{CHANGE}"],
+                [CHANGE, f"elsewhere.{VIEW}"],
+            ):
+                with self.subTest(asked=asked, **options):
+                    self.assertNotIn(boss, listed(self.acme, *asked, **options))
+        # What is open to them is still found.
+        for asked in ([f"{APP}.{VIEW}"], [CHANGE, VIEW], [CHANGE, f"{APP}.{VIEW}"]):
+            self.assertIn(boss, listed(self.acme, *asked, with_superusers=True))
+
+    def test_asking_for_nothing_finds_superusers_unless_they_are_walled_off(self):
+        boss = make_user("boss", is_superuser=True)
+        nothing = {"only_with_perms_in": [], "with_superusers": True}
+        barriers.hold("Hold", [self.acme], [f"{APP}.{CHANGE}"])
+        self.assertIn(boss, get_users_with_perms(self.acme, **nothing))
+        barriers.screen("All", [boss], [self.acme])
+        self.assertNotIn(boss, get_users_with_perms(self.acme, **nothing))
+
+    def test_people_on_a_wall_are_in_the_query_once(self):
+        """SQLite limits the number of parameters, and a wall can be long."""
+        crowd = [make_user() for _ in range(40)]
+        barriers.restrict("Team", [*crowd, self.associate], [self.acme])
+
+        def parameters():
+            users = get_users_with_perms(self.acme, with_superusers=True)
+            self.assertIn(self.associate, users)
+            return len(users.query.sql_with_params()[1])
+
+        before = parameters()
+        for number, codename in enumerate((VIEW, CHANGE, DELETE)):
+            barriers.screen(str(number), [crowd[0]], [self.acme], [f"{APP}.{codename}"])
+        self.assertLess(parameters(), before + len(crowd))
+
     def test_permissions_may_come_from_a_generator(self):
         barriers.hold("Hold", [self.acme], [f"{APP}.{CHANGE}"])
         for codename, expected in ((VIEW, self.everybody), (CHANGE, set())):
@@ -230,6 +272,11 @@ class EveryAnswerTests(WallsTestCase):
                         for code in rng.sample(names, rng.choice([0, 1, 2, 2]))
                     ],
                 )
+            if seed % 3 == 0:  # lost its permissions: in nobody's way
+                empty = barriers.hold(f"empty-{seed}", [matter], [f"{APP}.{VIEW}"])
+                empty.permissions.through.objects.filter(wall=empty).delete()
+                empty.refresh_from_db()
+                self.assertTrue(empty.is_limited)
             for asked, group_users, superusers in itertools.product(
                 ([], [VIEW], [CHANGE], [VIEW, CHANGE], names),
                 (True, False),

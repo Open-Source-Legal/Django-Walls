@@ -288,6 +288,14 @@ def _unwalled_holders_q(
     who is walled off from it and may use another one that was not granted.
     """
     asked = None if only_with_perms_in is None else set(only_with_perms_in)
+    if asked:
+        # Names that are no permission of this model give nobody anything. Only
+        # if none is one, superusers are listed as they are without walls.
+        label = f"{ctype.app_label}."
+        known = registry.permission_ids(
+            ctype, [name.removeprefix(label) for name in asked]
+        )
+        asked = set(known) or asked
     limited = ring.limited_codenames()
     if asked is not None:
         limited = [codenames & asked for codenames in limited if codenames & asked]
@@ -295,12 +303,12 @@ def _unwalled_holders_q(
     ids = registry.permission_ids(ctype, special)
 
     allowed = Q(pk__in=[])
-    open_to = Q(pk__in=[])  # may use one of the permissions, if they hold it
+    superusers = Q(is_superuser=True)  # who may use a permission, holding them all
+    open_to = Q(pk__in=[])
     if not asked or asked - special:
         # Everything that only walls blocking every permission take away.
-        unwalled = ~ring.walled_users_q()
         rest = {"permission_id__in": list(ids.values())}
-        allowed |= unwalled & _holders_q(
+        allowed |= _holders_q(
             user_rows.exclude(**rest),
             None if group_rows is None else group_rows.exclude(**rest),
         )
@@ -311,22 +319,22 @@ def _unwalled_holders_q(
             .exclude(codename__in=special)
             .exists()
         ):
-            open_to |= unwalled
+            open_to = superusers
     for codenames in limited:
-        unwalled = ~ring.walled_users_q(next(iter(codenames)))
+        unwalled = ~ring.walled_users_q(next(iter(codenames)), limited_only=True)
         these = {"permission_id__in": [ids[name] for name in codenames if name in ids]}
         allowed |= unwalled & _holders_q(
             user_rows.filter(**these),
             None if group_rows is None else group_rows.filter(**these),
         )
-        open_to |= unwalled
+        open_to |= superusers & unwalled
 
     # A superuser holds every permission, whichever one was granted.
     if with_superusers:
-        allowed |= Q(is_superuser=True) & open_to
+        allowed |= open_to
     elif group_rows is not None and special:
-        allowed |= Q(is_superuser=True) & open_to & _holders_q(user_rows, group_rows)
-    return allowed
+        allowed |= open_to & _holders_q(user_rows, group_rows)
+    return ~ring.walled_users_q() & allowed
 
 
 def get_users_with_perms(
@@ -343,7 +351,8 @@ def get_users_with_perms(
     dict built with a fixed number of queries.
 
     Users are left out if ethical walls take away every permission they would be
-    listed for: those in ``only_with_perms_in``, or any at all. Use
+    listed for: those in ``only_with_perms_in`` (codenames without an app label,
+    as in django-guardian), or any at all. Use
     ``respect_walls=False`` to list the stored grants themselves.
     """
     if only_with_perms_in is not None:
