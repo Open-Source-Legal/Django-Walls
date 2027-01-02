@@ -501,7 +501,7 @@ class CheckerAndReportingTests(WallsCase):
         attached = get_users_with_perms(self.acme, attach_perms=True)
         self.assertEqual(attached[self.associate], ["view_matter"])
         self.assertEqual(attached[self.partner], ["change_matter", "view_matter"])
-        # The plain queryset only drops users who are walled off completely.
+        # The plain queryset only drops users who have nothing left.
         self.assertIn(self.associate, get_users_with_perms(self.acme))
 
     def test_a_wall_in_nobodys_way_does_not_change_who_is_listed(self):

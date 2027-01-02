@@ -375,6 +375,7 @@ barriers.explain(user, matter, "matters.view_matter")
 
 barriers.walls_between(user, matter)       # the walls in the way
 get_users_with_perms(matter)               # who can still reach it, walls applied
+get_users_with_perms(matter, only_with_perms_in=["change_matter"])  # who can still edit it
 ```
 
 ### Admin

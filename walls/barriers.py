@@ -558,6 +558,19 @@ class WallRing:
             if not self.blocks(user, group_ids, codename)
         }
 
+    def limited_codenames(self) -> list[set[str]]:
+        """The codenames of the object's model that limited walls list, in sets
+        that the same walls block. Every other codename is only blocked by walls
+        that block everything."""
+        walls: dict[str, set[Any]] = {}
+        for wall_id, scope in self._scopes.items():
+            for codename in scope:
+                walls.setdefault(codename, set()).add(wall_id)
+        together: dict[frozenset, set[str]] = {}
+        for codename, wall_ids in walls.items():
+            together.setdefault(frozenset(wall_ids), set()).add(codename)
+        return list(together.values())
+
     def walled_users_q(self, codename: str | None = None) -> Q:
         """``Q`` on the user model matching users kept away from the object."""
         from walls.utils import group_member_ids

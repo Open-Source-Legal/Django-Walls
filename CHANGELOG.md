@@ -65,6 +65,13 @@ Fixed:
   database, where it failed or linked to whatever had the same keys. The event
   is now stored next to the row, unless a database router has a place for
   `AuditEvent`. An actor from a different database is named, not linked.
+- `get_users_with_perms` listed people for a permission that a wall limited to
+  certain permissions takes away from them
+  ([#16](https://github.com/Open-Source-Legal/Django-Walls/issues/16)). With
+  `only_with_perms_in` somebody is now listed if they hold one of those
+  permissions and no wall takes that one away; without it, if anything they hold
+  is left. The queryset and the dict of `attach_perms=True` list the same
+  people. An inactive user whose every grant is walled off is no longer listed.
 
 ## 0.2.0 (2026-12-22)
 
