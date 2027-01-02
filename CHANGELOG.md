@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2027-01-02)
+
+Upgrading: run `python manage.py migrate walls`; this release adds `walls.0003`
+and `walls.0004`. Then look for walls that had widened before the upgrade, as
+"Deleted permissions" in the README describes.
 
 Added:
 
